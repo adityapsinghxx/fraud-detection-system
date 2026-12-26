@@ -11,5 +11,4 @@ verify or block, and shows what influenced the score.
 ## Tools
 Python, Jupyter, pandas, scikit-learn, LightGBM, SHAP, FastAPI, Streamlit
 
-## Data
-IEEE-CIS Fraud Detection dataset from Kaggle (not included in this repo).
+

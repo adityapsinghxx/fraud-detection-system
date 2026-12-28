@@ -228,3 +228,7 @@ data/
 __pycache__/
 .ipynb_checkpoints/
 *.db
+
+*.db-shm
+*.db-wal
+.pytest_cache/

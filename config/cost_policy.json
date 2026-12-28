@@ -1,0 +1,13 @@
+{
+  "assumptions_note": "Illustrative merchant assumptions; not provided by IEEE-CIS dataset.",
+  "F": 0.5,
+  "s": 0.15,
+  "d": 0.1,
+  "m": 0.2,
+  "K": 20.0,
+  "active_policy": "global_thresholds",
+  "baseline_thresholds": {
+    "t_verify": 0.02958,
+    "t_block": 0.545756
+  }
+}

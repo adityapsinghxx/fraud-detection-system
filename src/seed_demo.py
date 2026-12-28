@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import argparse
+import time
+
+from api.db import (
+    fetch_past_card_transactions,
+    get_db_path,
+    init_db,
+    insert_transaction,
+)
+from src.features import make_card_group
+from src.predict import predict_from_raw_transaction
+
+
+def seed_demo_transactions(reset: bool = False) -> int:
+    db_path = get_db_path()
+    if reset and db_path.exists():
+        for suffix in ("", "-wal", "-shm"):
+            p = db_path.parent / (db_path.name + suffix)
+            if p.exists():
+                p.unlink()
+
+    init_db(db_path)
+    now = int(time.time())
+
+    # Chronological demo history:
+    # 1) Card 13926_321_315: Normal returning desktop customer (~$50 average)
+    # 2) Card 9500_555_204: High-velocity mobile burst card
+    demo_events = [
+        {
+            "TransactionDT": now - 72 * 3600,
+            "TransactionAmt": 42.50,
+            "ProductCD": "W",
+            "card1": 13926.0,
+            "card2": 321.0,
+            "card3": 150.0,
+            "card4": "visa",
+            "card5": 226.0,
+            "card6": "debit",
+            "addr1": 315.0,
+            "addr2": 87.0,
+            "P_emaildomain": "gmail.com",
+            "R_emaildomain": None,
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+        {
+            "TransactionDT": now - 36 * 3600,
+            "TransactionAmt": 58.95,
+            "ProductCD": "W",
+            "card1": 13926.0,
+            "card2": 321.0,
+            "card3": 150.0,
+            "card4": "visa",
+            "card5": 226.0,
+            "card6": "debit",
+            "addr1": 315.0,
+            "addr2": 87.0,
+            "P_emaildomain": "gmail.com",
+            "R_emaildomain": None,
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+        {
+            "TransactionDT": now - 5 * 3600,
+            "TransactionAmt": 49.00,
+            "ProductCD": "W",
+            "card1": 13926.0,
+            "card2": 321.0,
+            "card3": 150.0,
+            "card4": "visa",
+            "card5": 226.0,
+            "card6": "debit",
+            "addr1": 315.0,
+            "addr2": 87.0,
+            "P_emaildomain": "gmail.com",
+            "R_emaildomain": None,
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+        {
+            "TransactionDT": now - 20 * 60,
+            "TransactionAmt": 320.00,
+            "ProductCD": "C",
+            "card1": 9500.0,
+            "card2": 555.0,
+            "card3": 185.0,
+            "card4": "mastercard",
+            "card5": 137.0,
+            "card6": "credit",
+            "addr1": 204.0,
+            "addr2": 87.0,
+            "P_emaildomain": "hotmail.com",
+            "R_emaildomain": "hotmail.com",
+            "DeviceType": "mobile",
+            "DeviceInfo": "SM-G960U",
+        },
+        {
+            "TransactionDT": now - 8 * 60,
+            "TransactionAmt": 640.00,
+            "ProductCD": "C",
+            "card1": 9500.0,
+            "card2": 555.0,
+            "card3": 185.0,
+            "card4": "mastercard",
+            "card5": 137.0,
+            "card6": "credit",
+            "addr1": 204.0,
+            "addr2": 87.0,
+            "P_emaildomain": "hotmail.com",
+            "R_emaildomain": "hotmail.com",
+            "DeviceType": "mobile",
+            "DeviceInfo": "iOS Device",
+        },
+        {
+            "TransactionDT": now - 2 * 60,
+            "TransactionAmt": 1250.00,
+            "ProductCD": "C",
+            "card1": 9500.0,
+            "card2": 555.0,
+            "card3": 185.0,
+            "card4": "mastercard",
+            "card5": 137.0,
+            "card6": "credit",
+            "addr1": 204.0,
+            "addr2": 87.0,
+            "P_emaildomain": "hotmail.com",
+            "R_emaildomain": "hotmail.com",
+            "DeviceType": "desktop",
+            "DeviceInfo": "Trident/7.0",
+        },
+    ]
+
+    for ev in demo_events:
+        grp = make_card_group(ev.get("card1"), ev.get("card2"), ev.get("addr1"))
+        past = fetch_past_card_transactions(grp, ev["TransactionDT"], db_path)
+        res = predict_from_raw_transaction(ev, past)
+        log_id, status = insert_transaction(ev, res, db_path)
+        print(
+            f"Seeded #{log_id} | card={grp} | ${ev['TransactionAmt']:,.2f} "
+            f"| risk={res['risk_score']:.2%} | {res['decision']} (review={status})"
+        )
+
+    return len(demo_events)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Seed realistic card history into SQLite.")
+    parser.add_argument("--reset", action="store_true", help="Delete and recreate SQLite DB first.")
+    args = parser.parse_args()
+    count = seed_demo_transactions(reset=args.reset)
+    print(f"\nDone: seeded {count} transactions into {get_db_path()}")

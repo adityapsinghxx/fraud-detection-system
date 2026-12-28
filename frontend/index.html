@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FraudGuard — Real-Time Card Fraud Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">FG</div>
+      <div>
+        <h1>FraudGuard Risk Console</h1>
+        <p id="system-subtitle" class="subtitle">Connecting to scoring engine...</p>
+      </div>
+    <div class="header-right">
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="checkout" role="tab" aria-selected="true">
+      Payment Check
+    </button>
+    <button class="tab-btn" data-tab="review" role="tab" aria-selected="false">
+      Review Queue <span id="pending-badge" class="badge-count hidden">0</span>
+    </button>
+    <button class="tab-btn" data-tab="summary" role="tab" aria-selected="false">
+      Summary &amp; History
+    </button>
+  </nav>
+  <div class="auth-bar">
+    <span id="auth-user-pill" class="pill hidden"></span>
+    <button type="button" id="auth-btn" class="btn-secondary">Analyst Sign In</button>
+  </div>
+</div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: PAYMENT CHECK ==================== -->
+    <section id="tab-checkout" class="tab-panel active">
+      <div class="preset-bar">
+        <span class="preset-label">Quick Demo Scenarios:</span>
+        <button type="button" class="btn-chip" data-preset="normal">Normal Returning Customer</button>
+        <button type="button" class="btn-chip" data-preset="new_device">New Device High-Value Spike</button>
+        <button type="button" class="btn-chip" data-preset="burst">Rapid Burst Attack</button>
+      </div>
+
+      <div class="grid-two">
+        <!-- Checkout Form -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Checkout Payment Details</h2>
+            <span class="muted small">Velocity &amp; device novelty are computed automatically from SQLite</span>
+          </div>
+          <form id="predict-form" class="form-grid">
+            <div class="field">
+              <label for="TransactionAmt">Amount (USD) *</label>
+              <input id="TransactionAmt" name="TransactionAmt" type="number" step="0.01" min="0.01" max="1000000" value="52.40" required />
+            </div>
+
+            <div class="field">
+              <label for="ProductCD">Product Code</label>
+              <select id="ProductCD" name="ProductCD">
+                <option value="W" selected>W — Web / Goods</option>
+                <option value="C">C — Cross-border / High-Risk</option>
+                <option value="H">H — Hospitality</option>
+                <option value="R">R — Retail</option>
+                <option value="S">S — Services</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="card1">Card ID (card1)</label>
+              <input id="card1" name="card1" type="number" step="1" min="0" value="13926" />
+            </div>
+
+            <div class="field">
+              <label for="card2">Card Sub-ID (card2)</label>
+              <input id="card2" name="card2" type="number" step="1" min="0" value="321" />
+            </div>
+
+            <div class="field">
+              <label for="card3">Issuer Code (card3)</label>
+              <input id="card3" name="card3" type="number" step="1" min="0" value="150" />
+            </div>
+
+            <div class="field">
+              <label for="card5">Bank Code (card5)</label>
+              <input id="card5" name="card5" type="number" step="1" min="0" value="226" />
+            </div>
+
+            <div class="field">
+              <label for="card4">Card Network</label>
+              <select id="card4" name="card4">
+                <option value="visa" selected>Visa</option>
+                <option value="mastercard">Mastercard</option>
+                <option value="american express">American Express</option>
+                <option value="discover">Discover</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="card6">Card Type</label>
+              <select id="card6" name="card6">
+                <option value="debit" selected>Debit</option>
+                <option value="credit">Credit</option>
+                <option value="charge card">Charge Card</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="addr1">Billing Region (addr1)</label>
+              <input id="addr1" name="addr1" type="number" step="1" min="0" value="315" />
+            </div>
+
+            <div class="field">
+              <label for="addr2">Country Code (addr2)</label>
+              <input id="addr2" name="addr2" type="number" step="1" min="0" value="87" />
+            </div>
+
+            <div class="field">
+              <label for="P_emaildomain">Purchaser Email Domain</label>
+              <input id="P_emaildomain" name="P_emaildomain" type="text" value="gmail.com" placeholder="gmail.com" />
+            </div>
+
+            <div class="field">
+              <label for="R_emaildomain">Recipient Email Domain</label>
+              <input id="R_emaildomain" name="R_emaildomain" type="text" value="" placeholder="optional" />
+            </div>
+
+            <div class="field">
+              <label for="DeviceType">Device Type</label>
+              <select id="DeviceType" name="DeviceType">
+                <option value="desktop" selected>Desktop</option>
+                <option value="mobile">Mobile</option>
+                <option value="">Unknown / None</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="DeviceInfo">Device Info</label>
+              <input id="DeviceInfo" name="DeviceInfo" type="text" value="Windows" placeholder="Windows, iOS Device, SM-G960U" />
+            </div>
+
+            <div class="form-actions full-width">
+              <button type="submit" id="submit-btn" class="btn-primary">Score Payment</button>
+              <span id="form-error" class="error-text"></span>
+            </div>
+          </form>
+        </div>
+
+        <!-- Scoring Result Panel -->
+        <div class="stack">
+          <div class="card" id="result-card">
+            <div class="card-header">
+              <h2>Decision &amp; Risk Assessment</h2>
+              <span id="result-meta" class="muted small">Submit a transaction to score</span>
+            </div>
+
+            <div id="result-empty" class="empty-state">
+              Pick a demo preset or fill in checkout details, then click <strong>Score Payment</strong> to run live card-history scoring and SHAP explainability.
+            </div>
+
+            <div id="result-content" class="hidden">
+              <div class="decision-hero">
+                <div>
+                  <span id="decision-badge" class="decision-badge">APPROVE</span>
+                  <p id="decision-reason" class="decision-reason"></p>
+                </div>
+                <div class="risk-readout">
+                  <div class="risk-pct" id="risk-pct">0.0%</div>
+                  <div class="muted small">Calibrated Fraud Risk</div>
+                </div>
+              </div>
+
+              <div class="gauge-wrap">
+                <div class="gauge-track">
+                  <div id="gauge-fill" class="gauge-fill"></div>
+                  <div id="marker-verify" class="gauge-marker" title="Verify threshold"></div>
+                  <div id="marker-block" class="gauge-marker marker-block" title="Block threshold"></div>
+                </div>
+                <div class="gauge-labels">
+                  <span>0%</span>
+                  <span id="gauge-thresholds-label">Thresholds</span>
+                  <span>100%</span>
+                </div>
+              </div>
+
+              <details class="cost-details">
+                <summary>Expected Cost Breakdown &amp; Exposure</summary>
+                <div class="cost-grid" id="cost-grid"></div>
+              </details>
+            </div>
+          </div>
+
+          <div class="card hidden" id="history-card">
+            <div class="card-header">
+              <h2>Computed Card History Snapshot</h2>
+              <span id="card-group-pill" class="pill">card_group</span>
+            </div>
+            <div class="feature-grid" id="computed-features-grid"></div>
+          </div>
+
+          <div class="card hidden" id="shap-card">
+            <div class="card-header">
+              <h2>Top Risk Drivers (SHAP)</h2>
+              <span class="muted small">Log-odds contribution from LightGBM booster</span>
+            </div>
+            <div id="shap-chart" class="shap-chart"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: REVIEW QUEUE ==================== -->
+    <section id="tab-review" class="tab-panel">
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <h2>Analyst Review Queue</h2>
+            <p class="muted small">Flagged (Verify / Block) transactions ranked by expected dollar exposure (p &times; A)</p>
+          </div>
+          <div class="toolbar-controls">
+            <label class="inline-label">
+              Status
+              <select id="review-status-filter">
+                <option value="pending" selected>Pending</option>
+                <option value="approved">Approved (Genuine)</option>
+                <option value="confirmed_fraud">Confirmed Fraud</option>
+                <option value="all">All Flagged</option>
+              </select>
+            </label>
+            <label class="inline-label">
+              Sort By
+              <select id="review-sort-filter">
+                <option value="exposure" selected>Expected Exposure ($)</option>
+                <option value="risk">Risk Score (%)</option>
+                <option value="recent">Most Recent</option>
+              </select>
+            </label>
+            <button type="button" id="refresh-review-btn" class="btn-secondary">Refresh</button>
+          </div>
+        </div>
+
+        <div id="review-list" class="review-list"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: SUMMARY & HISTORY ==================== -->
+    <section id="tab-summary" class="tab-panel">
+      <div class="kpi-grid" id="summary-kpis"></div>
+
+      <div class="grid-two">
+        <div class="card">
+          <div class="card-header">
+            <h2>Decision Distribution &amp; Top Risk Drivers</h2>
+            <button type="button" id="refresh-summary-btn" class="btn-secondary">Refresh</button>
+          </div>
+          <div id="decision-mix-bar" class="mix-section"></div>
+          <h3 class="subheading">Most Frequent Positive SHAP Drivers (Flagged Tx)</h3>
+          <div id="top-drivers-chart" class="driver-bars"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Active Model &amp; Cost Policy</h2>
+            <span id="policy-mode-pill" class="pill">policy</span>
+          </div>
+          <div id="policy-details" class="policy-details"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <h2>Recent Transaction Log</h2>
+            <p class="muted small">Click any row to inspect its SHAP explanation</p>
+          </div>
+          <div class="toolbar-controls">
+            <label class="inline-label">
+              Decision
+              <select id="history-decision-filter">
+                <option value="" selected>All Decisions</option>
+                <option value="Approve">Approve</option>
+                <option value="Verify">Verify</option>
+                <option value="Block">Block</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Card Group</th>
+                <th>Amount</th>
+                <th>Risk</th>
+                <th>Exposure</th>
+                <th>Decision</th>
+                <th>Review</th>
+                <th>Logged (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Inspection Modal for History Rows -->
+  <div id="inspect-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-dialog card">
+      <div class="card-header">
+        <h2 id="modal-title">Transaction Details</h2>
+        <button type="button" id="modal-close" class="btn-chip">Close</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+
+<!-- Analyst Login Modal -->
+<div id="login-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" id="login-backdrop"></div>
+  <div class="modal-dialog card" style="max-width: 420px;">
+    <div class="card-header">
+      <h2>Analyst Sign In</h2>
+      <button type="button" id="login-close" class="btn-chip">Close</button>
+    </div>
+    <p class="muted small" style="margin-top: 0;">
+      Review Queue, History, and Summary routes require analyst authentication.<br />
+      Local demo credentials: <strong>analyst</strong> / <strong>analyst123</strong>
+    </p>
+    <form id="login-form" class="stack" style="gap: 0.85rem;">
+      <div class="field">
+        <label for="login-username">Username</label>
+        <input id="login-username" type="text" value="analyst" required autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input id="login-password" type="password" value="analyst123" required autocomplete="current-password" />
+      </div>
+      <div class="form-actions">
+        <button type="submit" id="login-submit" class="btn-primary">Sign In</button>
+        <span id="login-error" class="error-text"></span>
+      </div>
+    </form>
+  </div>
+</div>
+
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -206,3 +206,66 @@ def test_seed_demo_and_login_rate_limit(tmp_path, monkeypatch):
         assert c.post("/auth/login", json={"username": "analyst", "password": "bad"}).status_code == 401
         assert c.post("/auth/login", json={"username": "analyst", "password": "bad"}).status_code == 401
         assert c.post("/auth/login", json={"username": "analyst", "password": "bad"}).status_code == 429
+
+
+def test_live_cross_entity_and_missing_addr1_fallback(client: TestClient):
+    # 1. Card 13926_321 in region 315 using Windows + gmail.com
+    r1 = client.post(
+        "/predict",
+        json={
+            "TransactionDT": 1_700_100_000,
+            "TransactionAmt": 60.0,
+            "ProductCD": "W",
+            "card1": 13926,
+            "card2": 321,
+            "addr1": 315,
+            "P_emaildomain": "gmail.com",
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+    )
+    assert r1.status_code == 200
+
+    # 2. Missing addr1 on ProductCD=C for same card1_card2 must still track fallback velocity
+    r2 = client.post(
+        "/predict",
+        json={
+            "TransactionDT": 1_700_100_120,
+            "TransactionAmt": 120.25,
+            "ProductCD": "C",
+            "card1": 13926,
+            "card2": 321,
+            "addr1": None,
+            "P_emaildomain": "gmail.com",
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+    )
+    assert r2.status_code == 200
+    f2 = r2.json()["computed_features"]
+    assert f2["is_missing_addr1"] == 1
+    assert f2["card_tx_count"] == 0
+    assert f2["card_id_tx_count"] == 1
+    assert f2["card_id_tx_count_1h"] == 1
+
+    # 3. Different card using same device + email in region 315 within 24h -> ring signal
+    r3 = client.post(
+        "/predict",
+        json={
+            "TransactionDT": 1_700_100_240,
+            "TransactionAmt": 350.0,
+            "ProductCD": "W",
+            "card1": 8888,
+            "card2": 999,
+            "addr1": 315,
+            "P_emaildomain": "gmail.com",
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+        },
+    )
+    assert r3.status_code == 200
+    f3 = r3.json()["computed_features"]
+    assert f3["device_addr_tx_count_24h"] == 1
+    assert f3["device_addr_distinct_cards_24h"] == 1
+    assert f3["email_addr_tx_count_24h"] == 1
+    assert f3["email_addr_distinct_cards_24h"] == 1

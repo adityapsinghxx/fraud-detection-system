@@ -16,7 +16,7 @@ if str(BASE_DIR) not in sys.path:
 
 from src.calibration import apply_calibrator  # noqa: E402
 from src.decision import decide_transaction, load_cost_policy  # noqa: E402
-from src.features import APP_FEATURES, apply_feature_schema  # noqa: E402
+from src.features import APP_FEATURES, apply_feature_schema, compute_stateless_features  # noqa: E402
 
 MODELS_DIR = BASE_DIR / "models"
 CONFIG_PATH = BASE_DIR / "config" / "cost_policy.json"
@@ -53,13 +53,21 @@ def get_model_info() -> dict[str, Any]:
         "calibrator_method": (CALIBRATOR or {}).get("method", "none"),
         "feature_count": len(FEATURES),
         "active_policy": policy.get("active_policy"),
+        "v_friction": policy.get("V_friction", 0.0),
+        "max_flagged_rate": policy.get("max_flagged_rate", 0.12),
         "roc_auc": tm.get("roc_auc"),
         "pr_auc": tm.get("pr_auc"),
         "fraud_recall_pct": tm.get("fraud_recall_pct"),
         "dollar_recall_pct": tm.get("dollar_recall_pct"),
+        "flagged_rate_pct": tm.get("flagged_rate_pct"),
         "net_savings": tm.get("net_savings"),
         "brier": tm.get("brier"),
         "ece": tm.get("ece"),
+        "ablation_study": ARTIFACTS.get("ablation_study", []),
+        "calibration_comparison": ARTIFACTS.get("calibration_comparison", []),
+        "policy_comparison": ARTIFACTS.get("policy_comparison", []),
+        "top_feature_importances": ARTIFACTS.get("top_feature_importances", []),
+        "latency_ms": ARTIFACTS.get("latency_ms"),
     }
 
 
@@ -74,21 +82,23 @@ def _extract_shap_row(shap_values: Any) -> np.ndarray:
 
 
 def predict_transaction(tx: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
-    df_raw = pd.DataFrame([tx])
+    # Ensure stateless v3 features exist even if caller invokes predict_transaction directly
+    enriched = {**compute_stateless_features(tx), **tx}
+    df_raw = pd.DataFrame([enriched])
     X = apply_feature_schema(df_raw, FEATURES, CAT_LEVELS)
 
     raw_prob = float(np.clip(BOOSTER.predict(X)[0], 0.0, 1.0))
     cal_prob = float(np.clip(apply_calibrator(np.array([raw_prob]), CALIBRATOR)[0], 0.0, 1.0))
 
     policy = get_cached_policy()
-    amount = float(tx.get("TransactionAmt", 0.0))
+    amount = float(enriched.get("TransactionAmt", 0.0))
     routing = decide_transaction(cal_prob, amount, policy)
 
     shap_row = _extract_shap_row(EXPLAINER.shap_values(X))
     reasons: list[dict[str, Any]] = []
     for idx, feat in enumerate(FEATURES):
         val = float(shap_row[idx])
-        raw_val = tx.get(feat)
+        raw_val = enriched.get(feat)
         if pd.isna(raw_val) if raw_val is not None else True:
             raw_val = None
         reasons.append(

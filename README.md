@@ -23,36 +23,43 @@ An end-to-end machine learning fraud detection platform built on the Kaggle **IE
 
 ## Model, Calibration & Cost-Policy Results
 
-*(Baseline metrics below correspond to the committed 23-feature `models/app_artifacts.json`; running `python -m src.train` with Kaggle's `data/train_transaction.csv` and `data/train_identity.csv` upgrades the model to all 61 v4 features and writes `models/ablation_report.md`.)*
+*(Metrics below are from the committed v4 `61`-feature champion in [models/app_artifacts.json](models/app_artifacts.json) and [models/ablation_report.md](models/ablation_report.md), trained chronologically on Kaggle IEEE-CIS (`590,540` transactions).)*
 
-### 1. Feature & Hyperparameter Validation (3-Fold Expanding CV on Train)
-Treating card and billing address IDs (`card1`, `card2`, `card3`, `card5`, `addr1`, `addr2`) as regularized categories (`cfg2_strong_cat_reg`, `822` trees) achieved **`0.28235`** 3-fold expanding CV PR-AUC strictly inside the training split.
+### 1. Progressive Feature & Model Ablation (`88,581` Untouched Test Transactions)
+
+| Stage | Deployable | Features | Val PR-AUC | Test PR-AUC | Test ROC-AUC | Recall @ 1% FPR | Recall @ 5% FPR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Logistic Regression (Raw Checkout) | Yes | 14 | `0.14723` | `0.12285` | `0.74494` | `8.89%` | `24.16%` |
+| LightGBM (Raw Checkout) | Yes | 14 | `0.26892` | `0.25199` | `0.80556` | `19.53%` | `39.05%` |
+| LightGBM v2 (+Card Velocity) | Yes | 23 | `0.28335` | `0.26346` | `0.81854` | `19.82%` | `40.19%` |
+| LightGBM v3 (+Cross-Entity & Tenure) | Yes | 51 | `0.27437` | `0.25346` | `0.82505` | `18.81%` | `39.80%` |
+| **LightGBM v4 (+Gateway AVS/Dist, `cfg_reg_47`)** | **Yes** | **61** | **`0.32952`** | **`0.28416`** | **`0.83456`** | **`21.02%`** | **`41.87%`** |
+| LightGBM Offline Ref (+Vesta `C1–C14`, `D1–D15`) | Offline Ref | 91 | `0.50074` | `0.51982` | `0.89861` | `45.25%` | `63.48%` |
+
+* **Hyperparameter Validation:** 3-fold expanding CV inside `train` selected regularized **`cfg_reg_47`** (`num_leaves=47`, `1,199` trees, CV PR-AUC `0.30354`), avoiding high-variance `95`-leaf overfitting on high-cardinality card/address IDs.
+* **Runtime & Explainability (`Test`):** `0.28416` Test PR-AUC (`0.83456` ROC-AUC), `Brier 0.029075`, `ECE 0.007625`; single-transaction prediction + SHAP latency **`p50 = 109.40 ms`**, **`p95 = 116.69 ms`**.
 
 ### 2. Probability Calibration (`val_cal` → `val_eval`)
-**Platt scaling** (`coef = 0.8781`, `intercept = 0.0361`) fit on `val_cal` achieved **Brier score `0.027167`**, **Log-loss `0.111718`**, and **ECE `0.002913`** on `val_eval`. In the `0%–30%` risk bands (covering >98% of transactions), predicted probabilities closely match empirical fraud rates (`1.59%` vs `1.72%`, `13.88%` vs `13.52%`, `24.66%` vs `24.22%`), while mid-high bins (`40%–60%`) are slightly optimistic (`+10.6%` to `+16.2%` gap). `src/calibration.py` automatically compares `none`, `platt`, and `isotonic` on `val_eval` during retraining.
+Evaluating `none` vs. `platt` vs. `isotonic` on `val_eval` selected **Platt scaling** (`coef = 0.9263`, `intercept = 0.1403`), reducing **ECE from `0.008264` to `0.003016`**, **Log-loss from `0.108857` to `0.106789`**, and **Brier from `0.026187` to `0.026163`** with zero ranking loss (`Val-Eval PR-AUC = 0.32952`). Across `0%–30%` risk bands (>98% of volume), predicted probabilities match empirical fraud rates (`1.46%` vs `1.61%`, `13.92%` vs `13.89%`, `24.25%` vs `23.36%`).
 
 ### 3. Cost-Based Decision Engine (`config/cost_policy.json`)
 Evaluated under illustrative merchant economics (`F = $0.50` verification fee, `s = 15%` 2FA slip-through, `d = 10%` 2FA drop-off, `m = 20%` profit margin, `K = $20.00` false-block annoyance cost) with a **≤ 12% operational review budget** (`max_flagged_rate = 0.12`):
 
-* **Active Policy (`global_thresholds` on current 23-feature weights):** `t_verify = 8.42%`, `t_block = 67.79%`, keeping flagged traffic within budget (`9.09%` flagged on `val_eval`, `$82,579.88` net savings, `24` genuine blocks).
-* **Friction-Constrained Amount-Aware (`V_friction`):** Previously, unconstrained `amount_aware` (`V_friction = $0`) flagged `23.91%` of test traffic (`$206,278.00` net savings, `18` genuine blocks) without respecting the `≤ 12%` cap. `fit_constrained_amount_aware_friction()` in `src/decision.py` solves for the minimum customer-friction surcharge `V_friction*` on `val_cal` so both policies are compared apples-to-apples under the exact same `≤ 12%` capacity cap.
+| Policy (Untouched Test Set) | Within Budget | Flagged % | Genuine Blocked | Dollar Recall % | Net Savings ($) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Approve All (Baseline) | Yes | `0.00%` | `0` | `0.00%` | `$0.00` |
+| Global Thresholds (`<= 12%` cap) | Yes | `11.36%` | `149` | `52.91%` | `$182,417.50` |
+| **Amount-Aware Constrained (`V = $2.19`, Active)** | **Yes** | **`12.58%`** | **`78`** | **`65.58%`** | **`$209,062.89`** |
+| Amount-Aware Unconstrained (Ref, `V = $0`) | No | `22.62%` | `53` | `71.83%` | `$213,311.21` |
 
-### 4. Committed Baseline Untouched 15% Test Set (`88,581` Transactions, 23-Feature Model)
-
-| Metric | Value |
-| :--- | :---: |
-| Test PR-AUC | `0.26346` |
-| Test ROC-AUC | `0.81854` |
-| Test Brier Score / ECE | `0.029454` / `0.005922` |
-| Active Policy (Cap-Compliant) | `global_thresholds` (`8.42%` Verify / `67.79%` Block, `<= 12%` cap) |
-| Reference Unconstrained Policy (`V=0`) | `$206,278.00` net savings (`70.80%` dollar recall, `23.91%` flagged, `18` genuine blocks) |
+* Solving for `V_friction* = $2.19` on `val_cal` cuts flagged volume nearly in half vs. unconstrained routing (`22.62%` → `12.58%`), reduces false genuine blocks nearly in half vs. `Global Thresholds` (`149` → `78`), and delivers **`+$26,645.39`** higher test net savings than static global thresholds.
 
 ---
 
 ## Web Console & API Overview
 
 ### Risk Console Tabs (`http://127.0.0.1:8000/`)
-1. **Check a payment (Public):** One-click scenario presets (*Everyday grocery*, *Big spend on a new phone*, *Unfamiliar card*) or custom checkout input (with card/billing codes tucked cleanly under *Card and billing codes*) displaying the calibrated risk score, Approve/Verify/Block verdict, expected-cost comparison bars, top SHAP drivers, and collapsible live card & cross-entity history signals.
+1. **Check a payment (Public):** One-click scenario presets (*Everyday grocery*, *Big spend on a new phone*, *Unfamiliar card*) or custom checkout input (with card/billing/gateway codes tucked cleanly under *Card, billing & gateway codes*) displaying the calibrated risk score, Approve/Verify/Block verdict, expected-cost comparison bars, top SHAP drivers, and collapsible live card & cross-entity history signals.
 2. **Review cases (Analyst Auth):** Filterable (`pending`, `approved`, `confirmed_fraud`, `all`) and sortable (`exposure`, `risk`, `recent`) queue with card-group context, optional analyst notes, row-click inspection modal, and pending-count badge.
 3. **Dashboard (Analyst Auth):** Held-out model benchmarks, progressive ablation & policy-comparison tables (`/model-info`), portfolio KPIs, decision mix donut chart, risk-level histogram (`risk_bands`), top positive SHAP drivers on flagged traffic (`top_drivers`), latest payment ledger with click-to-inspect details, and sign-in audit trail.
 

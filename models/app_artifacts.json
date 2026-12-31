@@ -1,9 +1,9 @@
 {
-  "model_version": "2.0.0-frozen",
+  "model_version": "4.0.0-frozen",
   "model_file": "app_lgb.txt",
-  "selected_config": "cfg2_strong_cat_reg",
-  "cv_pr_auc": 0.28235,
-  "best_iteration": 822,
+  "selected_config": "cfg_reg_47",
+  "cv_pr_auc": 0.30354,
+  "best_iteration": 1199,
   "features": [
     "TransactionAmt",
     "ProductCD",
@@ -27,7 +27,45 @@
     "amt_to_card_mean",
     "time_since_last_tx",
     "card_distinct_devices",
-    "is_new_device_for_card"
+    "is_new_device_for_card",
+    "log_amt",
+    "amt_cents",
+    "is_missing_addr1",
+    "is_missing_device",
+    "has_r_email",
+    "email_domain_match",
+    "ProductCD_DeviceType",
+    "tx_count_5m",
+    "tx_count_6h",
+    "amt_sum_1h",
+    "amt_zscore_card",
+    "amt_vs_last_ratio",
+    "velocity_accel",
+    "card_distinct_products",
+    "is_new_product_for_card",
+    "card_distinct_emails",
+    "is_new_email_for_card",
+    "card_id_tx_count",
+    "card_id_tx_count_1h",
+    "card_id_tx_count_24h",
+    "card_id_amt_to_mean",
+    "card_id_time_since_last_tx",
+    "card_id_tenure_hours",
+    "card_id_distinct_addrs",
+    "device_addr_tx_count_24h",
+    "device_addr_distinct_cards_24h",
+    "email_addr_tx_count_24h",
+    "email_addr_distinct_cards_24h",
+    "dist1",
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9"
   ],
   "cat_cols": [
     "ProductCD",
@@ -37,6 +75,16 @@
     "R_emaildomain",
     "DeviceType",
     "DeviceInfo",
+    "ProductCD_DeviceType",
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9",
     "card1",
     "card2",
     "card3",
@@ -1738,6 +1786,58 @@
       "verykools5034",
       "verykools5035",
       "xs-Z47b7VqTMxs"
+    ],
+    "ProductCD_DeviceType": [
+      "c_desktop",
+      "c_missing",
+      "c_mobile",
+      "h_desktop",
+      "h_missing",
+      "h_mobile",
+      "r_desktop",
+      "r_missing",
+      "r_mobile",
+      "s_desktop",
+      "s_missing",
+      "s_mobile",
+      "w_missing"
+    ],
+    "M1": [
+      "F",
+      "T"
+    ],
+    "M2": [
+      "F",
+      "T"
+    ],
+    "M3": [
+      "F",
+      "T"
+    ],
+    "M4": [
+      "M0",
+      "M1",
+      "M2"
+    ],
+    "M5": [
+      "F",
+      "T"
+    ],
+    "M6": [
+      "F",
+      "T"
+    ],
+    "M7": [
+      "F",
+      "T"
+    ],
+    "M8": [
+      "F",
+      "T"
+    ],
+    "M9": [
+      "F",
+      "T"
     ],
     "card1": [
       "1000",
@@ -15096,117 +15196,374 @@
   },
   "calibrator": {
     "method": "platt",
-    "coef": 0.8780720059053115,
-    "intercept": 0.036054859028097866
+    "coef": 0.9263133423823928,
+    "intercept": 0.14033499131304744
   },
+  "calibration_comparison": [
+    {
+      "method": "none",
+      "brier": 0.026187,
+      "log_loss": 0.108857,
+      "ece": 0.008264,
+      "pr_auc": 0.32952,
+      "pr_auc_delta": -0.0,
+      "selected": false
+    },
+    {
+      "method": "platt",
+      "brier": 0.026163,
+      "log_loss": 0.106789,
+      "ece": 0.003016,
+      "pr_auc": 0.32952,
+      "pr_auc_delta": -0.0,
+      "selected": true
+    },
+    {
+      "method": "isotonic",
+      "brier": 0.026337,
+      "log_loss": 0.107497,
+      "ece": 0.003487,
+      "pr_auc": 0.31419,
+      "pr_auc_delta": -0.01533,
+      "selected": false
+    }
+  ],
   "val_eval_calibration": {
-    "brier": 0.027167,
-    "log_loss": 0.111718,
-    "ece": 0.002913
+    "brier": 0.026163,
+    "log_loss": 0.106789,
+    "ece": 0.003016,
+    "pr_auc": 0.32952
   },
   "val_eval_reliability": [
     {
       "bucket": "0-10%",
-      "count": 40887,
-      "mean_pred_pct": 1.59,
-      "actual_fraud_pct": 1.72,
-      "gap_pct": -0.14
+      "count": 40903,
+      "mean_pred_pct": 1.46,
+      "actual_fraud_pct": 1.61,
+      "gap_pct": -0.15
     },
     {
       "bucket": "10-20%",
-      "count": 1967,
-      "mean_pred_pct": 13.88,
-      "actual_fraud_pct": 13.52,
-      "gap_pct": 0.36
+      "count": 1893,
+      "mean_pred_pct": 13.92,
+      "actual_fraud_pct": 13.89,
+      "gap_pct": 0.02
     },
     {
       "bucket": "20-30%",
-      "count": 640,
-      "mean_pred_pct": 24.66,
-      "actual_fraud_pct": 24.22,
-      "gap_pct": 0.44
+      "count": 608,
+      "mean_pred_pct": 24.25,
+      "actual_fraud_pct": 23.36,
+      "gap_pct": 0.9
     },
     {
       "bucket": "30-40%",
-      "count": 343,
-      "mean_pred_pct": 35.03,
-      "actual_fraud_pct": 30.61,
-      "gap_pct": 4.42
+      "count": 309,
+      "mean_pred_pct": 34.9,
+      "actual_fraud_pct": 27.51,
+      "gap_pct": 7.39
     },
     {
       "bucket": "40-50%",
-      "count": 191,
-      "mean_pred_pct": 44.68,
-      "actual_fraud_pct": 34.03,
-      "gap_pct": 10.64
+      "count": 219,
+      "mean_pred_pct": 44.27,
+      "actual_fraud_pct": 34.25,
+      "gap_pct": 10.02
     },
     {
       "bucket": "50-60%",
-      "count": 102,
-      "mean_pred_pct": 54.46,
-      "actual_fraud_pct": 38.24,
-      "gap_pct": 16.22
+      "count": 128,
+      "mean_pred_pct": 55.01,
+      "actual_fraud_pct": 50.0,
+      "gap_pct": 5.01
     },
     {
       "bucket": "60-70%",
-      "count": 75,
-      "mean_pred_pct": 64.37,
-      "actual_fraud_pct": 58.67,
-      "gap_pct": 5.7
+      "count": 82,
+      "mean_pred_pct": 65.04,
+      "actual_fraud_pct": 54.88,
+      "gap_pct": 10.16
     },
     {
       "bucket": "70-80%",
-      "count": 43,
-      "mean_pred_pct": 75.37,
-      "actual_fraud_pct": 67.44,
-      "gap_pct": 7.93
+      "count": 77,
+      "mean_pred_pct": 75.1,
+      "actual_fraud_pct": 68.83,
+      "gap_pct": 6.27
     },
     {
       "bucket": "80-90%",
-      "count": 29,
-      "mean_pred_pct": 84.42,
-      "actual_fraud_pct": 93.1,
-      "gap_pct": -8.69
+      "count": 47,
+      "mean_pred_pct": 84.79,
+      "actual_fraud_pct": 87.23,
+      "gap_pct": -2.44
     },
     {
       "bucket": "90-100%",
-      "count": 14,
-      "mean_pred_pct": 93.08,
-      "actual_fraud_pct": 100.0,
-      "gap_pct": -6.92
+      "count": 25,
+      "mean_pred_pct": 93.63,
+      "actual_fraud_pct": 96.0,
+      "gap_pct": -2.37
     }
   ],
   "val_eval_policy_global": {
-    "total_realized_cost": 137891.7,
-    "net_savings": 82579.88,
-    "flagged_rate_pct": 9.09,
-    "genuine_blocked_count": 24,
-    "missed_fraud_count": 649,
-    "dollar_recall_pct": 49.19,
-    "fraud_recall_pct": 55.21
+    "total_realized_cost": 122016.47,
+    "net_savings": 98455.11,
+    "flagged_rate_pct": 10.82,
+    "verify_rate_pct": 10.27,
+    "block_rate_pct": 0.54,
+    "genuine_blocked_count": 73,
+    "false_block_rate_pct": 0.1704,
+    "precision_flagged_pct": 18.79,
+    "missed_fraud_count": 549,
+    "dollar_recall_pct": 59.32,
+    "fraud_recall_pct": 62.11
   },
   "val_eval_policy_amount_aware": {
-    "total_realized_cost": 120136.18,
-    "net_savings": 100335.4,
-    "flagged_rate_pct": 21.87,
-    "genuine_blocked_count": 12,
-    "missed_fraud_count": 392,
-    "dollar_recall_pct": 71.76,
-    "fraud_recall_pct": 72.95
+    "total_realized_cost": 115650.79,
+    "net_savings": 104820.8,
+    "flagged_rate_pct": 11.85,
+    "verify_rate_pct": 11.49,
+    "block_rate_pct": 0.36,
+    "genuine_blocked_count": 35,
+    "false_block_rate_pct": 0.0817,
+    "precision_flagged_pct": 16.46,
+    "missed_fraud_count": 585,
+    "dollar_recall_pct": 68.16,
+    "fraud_recall_pct": 59.63
+  },
+  "val_eval_policy_amount_aware_unconstrained": {
+    "total_realized_cost": 110363.8,
+    "net_savings": 110107.79,
+    "flagged_rate_pct": 20.35,
+    "verify_rate_pct": 20.05,
+    "block_rate_pct": 0.3,
+    "genuine_blocked_count": 22,
+    "false_block_rate_pct": 0.0514,
+    "precision_flagged_pct": 11.82,
+    "missed_fraud_count": 384,
+    "dollar_recall_pct": 75.51,
+    "fraud_recall_pct": 73.5
+  },
+  "ablation_study": [
+    {
+      "stage_id": "stage_0_lr_raw",
+      "model": "Logistic Regression (Raw Checkout)",
+      "deployable": true,
+      "features": 14,
+      "val_pr_auc": 0.14723,
+      "val_roc_auc": 0.75962,
+      "test_pr_auc": 0.12285,
+      "test_roc_auc": 0.74494,
+      "test_recall_at_1pct_fpr": 8.89,
+      "test_recall_at_5pct_fpr": 24.16
+    },
+    {
+      "stage_id": "stage_1_lgb_raw",
+      "model": "LightGBM (Raw Checkout)",
+      "deployable": true,
+      "features": 14,
+      "val_pr_auc": 0.26892,
+      "val_roc_auc": 0.82632,
+      "test_pr_auc": 0.25199,
+      "test_roc_auc": 0.80556,
+      "test_recall_at_1pct_fpr": 19.53,
+      "test_recall_at_5pct_fpr": 39.05
+    },
+    {
+      "stage_id": "stage_2_lgb_v2",
+      "model": "LightGBM v2 (+Card Velocity)",
+      "deployable": true,
+      "features": 23,
+      "val_pr_auc": 0.28335,
+      "val_roc_auc": 0.84055,
+      "test_pr_auc": 0.26346,
+      "test_roc_auc": 0.81854,
+      "test_recall_at_1pct_fpr": 19.82,
+      "test_recall_at_5pct_fpr": 40.19
+    },
+    {
+      "stage_id": "stage_3_lgb_v3",
+      "model": "LightGBM v3 (+Cross-Entity & Tenure)",
+      "deployable": true,
+      "features": 51,
+      "val_pr_auc": 0.27437,
+      "val_roc_auc": 0.83873,
+      "test_pr_auc": 0.25346,
+      "test_roc_auc": 0.82505,
+      "test_recall_at_1pct_fpr": 18.81,
+      "test_recall_at_5pct_fpr": 39.8
+    },
+    {
+      "stage_id": "stage_4_lgb_v4_gateway",
+      "model": "LightGBM v4 (+Gateway AVS/Dist, cfg_reg_47)",
+      "deployable": true,
+      "features": 61,
+      "val_pr_auc": 0.32952,
+      "val_roc_auc": 0.85947,
+      "test_pr_auc": 0.28416,
+      "test_roc_auc": 0.83456,
+      "test_recall_at_1pct_fpr": 21.02,
+      "test_recall_at_5pct_fpr": 41.87
+    },
+    {
+      "stage_id": "stage_5_offline_ref",
+      "model": "LightGBM Offline Ref (+Vesta C1-C14, D1-D15)",
+      "deployable": false,
+      "features": 91,
+      "val_pr_auc": 0.50074,
+      "val_roc_auc": 0.90586,
+      "test_pr_auc": 0.51982,
+      "test_roc_auc": 0.89861,
+      "test_recall_at_1pct_fpr": 45.25,
+      "test_recall_at_5pct_fpr": 63.48
+    }
+  ],
+  "policy_comparison": [
+    {
+      "policy": "Approve All (Baseline)",
+      "constrained": true,
+      "total_realized_cost": 469608.52,
+      "net_savings": -0.0,
+      "flagged_rate_pct": 0.0,
+      "verify_rate_pct": 0.0,
+      "block_rate_pct": 0.0,
+      "genuine_blocked_count": 0,
+      "false_block_rate_pct": 0.0,
+      "precision_flagged_pct": 0.0,
+      "missed_fraud_count": 3083,
+      "dollar_recall_pct": 0.0,
+      "fraud_recall_pct": 0.0
+    },
+    {
+      "policy": "Global Thresholds (<= 12% cap)",
+      "constrained": true,
+      "total_realized_cost": 287191.02,
+      "net_savings": 182417.5,
+      "flagged_rate_pct": 11.36,
+      "verify_rate_pct": 10.82,
+      "block_rate_pct": 0.55,
+      "genuine_blocked_count": 149,
+      "false_block_rate_pct": 0.1743,
+      "precision_flagged_pct": 16.69,
+      "missed_fraud_count": 1403,
+      "dollar_recall_pct": 52.91,
+      "fraud_recall_pct": 54.49
+    },
+    {
+      "policy": "Amount-Aware Constrained (V=$2.19)",
+      "constrained": true,
+      "total_realized_cost": 260545.63,
+      "net_savings": 209062.89,
+      "flagged_rate_pct": 12.58,
+      "verify_rate_pct": 12.23,
+      "block_rate_pct": 0.35,
+      "genuine_blocked_count": 78,
+      "false_block_rate_pct": 0.0912,
+      "precision_flagged_pct": 13.94,
+      "missed_fraud_count": 1529,
+      "dollar_recall_pct": 65.58,
+      "fraud_recall_pct": 50.41
+    },
+    {
+      "policy": "Amount-Aware Unconstrained (Ref)",
+      "constrained": false,
+      "total_realized_cost": 256297.31,
+      "net_savings": 213311.21,
+      "flagged_rate_pct": 22.62,
+      "verify_rate_pct": 22.34,
+      "block_rate_pct": 0.28,
+      "genuine_blocked_count": 53,
+      "false_block_rate_pct": 0.062,
+      "precision_flagged_pct": 10.42,
+      "missed_fraud_count": 995,
+      "dollar_recall_pct": 71.83,
+      "fraud_recall_pct": 67.73
+    }
+  ],
+  "top_feature_importances": [
+    {
+      "feature": "card1",
+      "gain": 344644.66
+    },
+    {
+      "feature": "card2",
+      "gain": 100741.11
+    },
+    {
+      "feature": "DeviceInfo",
+      "gain": 92408.04
+    },
+    {
+      "feature": "addr1",
+      "gain": 78319.37
+    },
+    {
+      "feature": "card_id_tenure_hours",
+      "gain": 57549.47
+    },
+    {
+      "feature": "R_emaildomain",
+      "gain": 50210.54
+    },
+    {
+      "feature": "TransactionAmt",
+      "gain": 48898.4
+    },
+    {
+      "feature": "amt_cents",
+      "gain": 37514.85
+    },
+    {
+      "feature": "card_id_tx_count",
+      "gain": 35864.5
+    },
+    {
+      "feature": "P_emaildomain",
+      "gain": 29863.34
+    },
+    {
+      "feature": "ProductCD_DeviceType",
+      "gain": 26145.66
+    },
+    {
+      "feature": "log_amt",
+      "gain": 21253.83
+    },
+    {
+      "feature": "M5",
+      "gain": 20677.71
+    },
+    {
+      "feature": "card_id_distinct_addrs",
+      "gain": 19876.85
+    },
+    {
+      "feature": "card_id_amt_to_mean",
+      "gain": 18175.13
+    }
+  ],
+  "latency_ms": {
+    "p50_ms": 109.4,
+    "p95_ms": 116.69
   },
   "test_metrics": {
-    "pr_auc": 0.26346,
-    "roc_auc": 0.81854,
-    "brier": 0.029454,
-    "log_loss": 0.122434,
-    "ece": 0.005922,
-    "total_realized_cost": 263330.52,
-    "net_savings": 206278.0,
-    "flagged_rate_pct": 23.91,
-    "genuine_blocked_count": 18,
-    "missed_fraud_count": 1035,
-    "dollar_recall_pct": 70.8,
-    "fraud_recall_pct": 66.43
+    "pr_auc": 0.28416,
+    "roc_auc": 0.83456,
+    "brier": 0.029075,
+    "log_loss": 0.119862,
+    "ece": 0.007625,
+    "total_realized_cost": 260545.63,
+    "net_savings": 209062.89,
+    "flagged_rate_pct": 12.58,
+    "verify_rate_pct": 12.23,
+    "block_rate_pct": 0.35,
+    "genuine_blocked_count": 78,
+    "false_block_rate_pct": 0.0912,
+    "precision_flagged_pct": 13.94,
+    "missed_fraud_count": 1529,
+    "dollar_recall_pct": 65.58,
+    "fraud_recall_pct": 50.41
   },
-  "elapsed_seconds": 307.01
+  "elapsed_seconds": 1114.89
 }

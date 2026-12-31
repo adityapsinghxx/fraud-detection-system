@@ -3,33 +3,49 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
+
+from src.features import (
+    compute_single_tx_features,
+    make_card_group,
+    make_device_signature,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "transactions.db"
 
 
-def get_db_path(db_path: Optional[Path] = None) -> Path:
+def get_db_path(db_path: Path | None = None) -> Path:
     if db_path is not None:
         return Path(db_path)
     env_path = os.getenv("FRAUD_DB_PATH", "").strip()
     return Path(env_path) if env_path else DEFAULT_DB_PATH
 
 
-def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
+@contextmanager
+def get_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     path = get_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=30000;")
-    return conn
+    try:
+        yield conn
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
-def init_db(db_path: Optional[Path] = None) -> None:
+def init_db(db_path: Path | None = None) -> None:
     with get_connection(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -88,42 +104,26 @@ def init_db(db_path: Optional[Path] = None) -> None:
         conn.commit()
 
 
-def build_card_group(payload: dict[str, Any]) -> Optional[str]:
-    c1 = payload.get("card1")
-    c2 = payload.get("card2")
-    a1 = payload.get("addr1")
-    if c1 is None or c2 is None or a1 is None:
-        return None  # Isolate missing keys
-    return f"{int(c1)}_{int(c2)}_{int(a1)}"
+def build_card_group(payload: dict[str, Any]) -> str | None:
+    return make_card_group(payload.get("card1"), payload.get("card2"), payload.get("addr1"))
 
 
-def build_device_key(payload: dict[str, Any]) -> str:
-    dtype = str(payload.get("DeviceType") or "").strip().lower()
-    dinfo = str(payload.get("DeviceInfo") or "").strip().lower()
-    return f"{dtype}|{dinfo}" if (dtype or dinfo) else "unknown"
+def build_device_key(payload: dict[str, Any]) -> str | None:
+    return make_device_signature(payload.get("DeviceType"), payload.get("DeviceInfo"))
 
 
 def compute_live_history_features(
     payload: dict[str, Any],
     event_ts: float,
-    db_path: Optional[Path] = None,
-) -> tuple[Optional[str], int, dict[str, Any]]:
+    db_path: Path | None = None,
+) -> tuple[str | None, int, dict[str, Any]]:
     card_group = build_card_group(payload)
-    device_key = build_device_key(payload)
-    amt = float(payload.get("TransactionAmt", 0.0))
+    tx_for_features = {**payload, "TransactionDT": event_ts}
 
-    defaults = {
-        "card_tx_count": 0,
-        "tx_count_1h": 0,
-        "tx_count_24h": 0,
-        "amt_sum_24h": 0.0,
-        "amt_to_card_mean": 1.0,
-        "time_since_last_tx": -1.0,
-        "card_distinct_devices": 0,
-        "is_new_device_for_card": 0,
-    }
     if not card_group:
-        return None, 0, defaults
+        feats = compute_single_tx_features(tx_for_features, [])
+        feats.pop("card_group", None)
+        return None, 0, feats
 
     with get_connection(db_path) as conn:
         rows = conn.execute(
@@ -136,41 +136,30 @@ def compute_live_history_features(
             (card_group, event_ts),
         ).fetchall()
 
-    count = len(rows)
-    if count == 0:
-        return card_group, 0, defaults
-
-    amounts = [float(r["transaction_amt"]) for r in rows]
-    devices = {str(r["device_key"] or "unknown") for r in rows}
-    last_ts = float(rows[-1]["event_ts"])
-    mean_amt = sum(amounts) / count
-
-    feats = {
-        "card_tx_count": count,
-        "tx_count_1h": sum(1 for r in rows if (event_ts - float(r["event_ts"])) <= 3600.0),
-        "tx_count_24h": sum(1 for r in rows if (event_ts - float(r["event_ts"])) <= 86400.0),
-        "amt_sum_24h": round(
-            sum(float(r["transaction_amt"]) for r in rows if (event_ts - float(r["event_ts"])) <= 86400.0),
-            2,
-        ),
-        "amt_to_card_mean": round(amt / mean_amt, 4) if mean_amt > 0 else 1.0,
-        "time_since_last_tx": max(0.0, event_ts - last_ts),
-        "card_distinct_devices": len(devices),
-        "is_new_device_for_card": 1 if device_key not in devices else 0,
-    }
-    return card_group, count, feats
+    past_events = [
+        {
+            "TransactionDT": float(r["event_ts"]),
+            "TransactionAmt": float(r["transaction_amt"]),
+            "card_group": card_group,
+            "_device_sig": r["device_key"],
+        }
+        for r in rows
+    ]
+    feats = compute_single_tx_features(tx_for_features, past_events)
+    feats.pop("card_group", None)
+    return card_group, len(past_events), feats
 
 
 def insert_transaction_log(
     *,
     event_ts: float,
-    card_group: Optional[str],
+    card_group: str | None,
     payload: dict[str, Any],
     computed_features: dict[str, Any],
     result: dict[str, Any],
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
 ) -> int:
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     decision = str(result["decision"])
     review_status = "pending" if decision in {"Verify", "Block"} else "not_required"
     exposure = float(payload.get("TransactionAmt", 0.0)) * float(result["risk_score"])
@@ -212,7 +201,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return item
 
 
-def get_transaction(tx_id: int, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+def get_transaction(tx_id: int, db_path: Path | None = None) -> dict[str, Any] | None:
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
     return _row_to_dict(row) if row else None
@@ -220,9 +209,9 @@ def get_transaction(tx_id: int, db_path: Optional[Path] = None) -> Optional[dict
 
 def list_history(
     limit: int = 50,
-    decision: Optional[str] = None,
-    card_group: Optional[str] = None,
-    db_path: Optional[Path] = None,
+    decision: str | None = None,
+    card_group: str | None = None,
+    db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -246,7 +235,7 @@ def list_review_queue(
     status: str = "pending",
     sort_by: str = "exposure",
     limit: int = 50,
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     order_map = {
         "exposure": "expected_dollar_exposure DESC, id DESC",
@@ -272,10 +261,10 @@ def update_review_status(
     tx_id: int,
     review_status: str,
     reviewed_by: str,
-    review_notes: Optional[str] = None,
-    db_path: Optional[Path] = None,
-) -> Optional[dict[str, Any]]:
-    now = datetime.now(timezone.utc).isoformat()
+    review_notes: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    now = datetime.now(UTC).isoformat()
     with get_connection(db_path) as conn:
         cur = conn.execute(
             """
@@ -291,15 +280,85 @@ def update_review_status(
     return get_transaction(tx_id, db_path=db_path)
 
 
+def get_summary_stats(db_path: Path | None = None) -> dict[str, Any]:
+    with get_connection(db_path) as conn:
+        agg = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_transactions,
+                COALESCE(SUM(transaction_amt), 0.0) AS total_volume_usd,
+                COALESCE(SUM(expected_dollar_exposure), 0.0) AS total_expected_exposure_usd,
+                COALESCE(AVG(risk_score), 0.0) AS avg_risk_score,
+                COALESCE(SUM(CASE WHEN decision = 'Approve' THEN 1 ELSE 0 END), 0) AS dec_approve,
+                COALESCE(SUM(CASE WHEN decision = 'Verify' THEN 1 ELSE 0 END), 0) AS dec_verify,
+                COALESCE(SUM(CASE WHEN decision = 'Block' THEN 1 ELSE 0 END), 0) AS dec_block,
+                COALESCE(SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END), 0) AS rev_pending,
+                COALESCE(SUM(CASE WHEN review_status = 'approved' THEN 1 ELSE 0 END), 0) AS rev_approved,
+                COALESCE(SUM(CASE WHEN review_status = 'confirmed_fraud' THEN 1 ELSE 0 END), 0) AS rev_confirmed_fraud,
+                COALESCE(SUM(CASE WHEN risk_score < 0.05 THEN 1 ELSE 0 END), 0) AS band_lt5,
+                COALESCE(SUM(CASE WHEN risk_score >= 0.05 AND risk_score < 0.15 THEN 1 ELSE 0 END), 0) AS band_5_15,
+                COALESCE(SUM(CASE WHEN risk_score >= 0.15 AND risk_score < 0.30 THEN 1 ELSE 0 END), 0) AS band_15_30,
+                COALESCE(SUM(CASE WHEN risk_score >= 0.30 AND risk_score < 0.60 THEN 1 ELSE 0 END), 0) AS band_30_60,
+                COALESCE(SUM(CASE WHEN risk_score >= 0.60 THEN 1 ELSE 0 END), 0) AS band_60_plus
+            FROM transactions
+            """
+        ).fetchone()
+        flagged_rows = conn.execute(
+            """
+            SELECT reasons_json
+            FROM transactions
+            WHERE decision IN ('Verify', 'Block')
+            ORDER BY id DESC
+            LIMIT 500
+            """
+        ).fetchall()
+
+    driver_counts: Counter[str] = Counter()
+    for row in flagged_rows:
+        reasons = json.loads(row["reasons_json"] or "[]")
+        for r in reasons:
+            if float(r.get("shap_value", 0.0)) > 0:
+                feat = str(r.get("feature", "")).strip()
+                if feat:
+                    driver_counts[feat] += 1
+
+    top_drivers = [[feat, float(cnt)] for feat, cnt in driver_counts.most_common(6)]
+
+    return {
+        "total_transactions": int(agg["total_transactions"]),
+        "total_volume_usd": round(float(agg["total_volume_usd"]), 2),
+        "total_expected_exposure_usd": round(float(agg["total_expected_exposure_usd"]), 2),
+        "avg_risk_score": round(float(agg["avg_risk_score"]), 4),
+        "decision_counts": {
+            "Approve": int(agg["dec_approve"]),
+            "Verify": int(agg["dec_verify"]),
+            "Block": int(agg["dec_block"]),
+        },
+        "review_counts": {
+            "pending": int(agg["rev_pending"]),
+            "approved": int(agg["rev_approved"]),
+            "confirmed_fraud": int(agg["rev_confirmed_fraud"]),
+        },
+        "risk_bands": [
+            int(agg["band_lt5"]),
+            int(agg["band_5_15"]),
+            int(agg["band_15_30"]),
+            int(agg["band_30_60"]),
+            int(agg["band_60_plus"]),
+        ],
+        "top_drivers": top_drivers,
+    }
+
+
 def record_login_event(
     *,
     username: str,
     success: bool,
-    client_ip: Optional[str],
-    user_agent: Optional[str],
-    db_path: Optional[Path] = None,
+    client_ip: str | None,
+    user_agent: str | None,
+    db_path: Path | None = None,
 ) -> None:
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     with get_connection(db_path) as conn:
         conn.execute(
             """
@@ -311,7 +370,7 @@ def record_login_event(
         conn.commit()
 
 
-def list_login_events(limit: int = 50, db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+def list_login_events(limit: int = 50, db_path: Path | None = None) -> list[dict[str, Any]]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
             """

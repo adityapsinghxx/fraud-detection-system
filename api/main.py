@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import os
 import sys
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,12 +23,14 @@ from api.auth import (  # noqa: E402
     get_admin_credentials,
     get_auth_secret,
     hash_password,
+    is_deployed,
     require_analyst,
     verify_password,
 )
 from api.db import (  # noqa: E402
     compute_live_history_features,
     get_connection,
+    get_summary_stats,
     get_transaction,
     init_db,
     insert_transaction_log,
@@ -37,34 +40,50 @@ from api.db import (  # noqa: E402
     record_login_event,
     update_review_status,
 )
-from src.predict import predict_transaction  # noqa: E402
+from src.predict import get_cached_policy, get_model_info, predict_transaction  # noqa: E402
 
 FRONTEND_DIR = BASE_DIR / "frontend"
-RATE_LIMIT_REQUESTS = int(sys.modules["os"].getenv("PREDICT_RATE_LIMIT", "30")) if "os" in sys.modules else 30
+RATE_LIMIT_REQUESTS = int(os.getenv("PREDICT_RATE_LIMIT", "30"))
+LOGIN_RATE_LIMIT_REQUESTS = int(os.getenv("LOGIN_RATE_LIMIT", "10"))
 RATE_LIMIT_WINDOW_S = 60
-_rate_hits: dict[str, deque[float]] = defaultdict(deque)
+_predict_hits: dict[str, deque[float]] = defaultdict(deque)
+_login_hits: dict[str, deque[float]] = defaultdict(deque)
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if os.getenv("FRAUD_TRUST_PROXY", "").strip().lower() in {"1", "true", "yes"}:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
-def enforce_predict_rate_limit(request: Request) -> None:
-    ip = _client_ip(request)
+def _check_rate_limit(bucket: dict[str, deque[float]], key: str, limit: int) -> None:
     now = time.monotonic()
-    hits = _rate_hits[ip]
+    # Prune stale keys periodically to keep memory bounded
+    if len(bucket) > 1000:
+        stale = [k for k, q in bucket.items() if not q or (now - q[-1]) > RATE_LIMIT_WINDOW_S]
+        for k in stale:
+            bucket.pop(k, None)
+
+    hits = bucket[key]
     while hits and (now - hits[0]) > RATE_LIMIT_WINDOW_S:
         hits.popleft()
-    if len(hits) >= RATE_LIMIT_REQUESTS:
+    if len(hits) >= limit:
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded.",
             headers={"Retry-After": str(RATE_LIMIT_WINDOW_S)},
         )
     hits.append(now)
+
+
+def enforce_predict_rate_limit(request: Request) -> None:
+    _check_rate_limit(_predict_hits, _client_ip(request), RATE_LIMIT_REQUESTS)
+
+
+def enforce_login_rate_limit(request: Request) -> None:
+    _check_rate_limit(_login_hits, _client_ip(request), LOGIN_RATE_LIMIT_REQUESTS)
 
 
 def _seed_admin_user() -> None:
@@ -82,18 +101,25 @@ def _seed_admin_user() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    get_auth_secret()  # Fail fast if deployed
+    get_auth_secret()  # Fail fast if deployed without secret
     init_db()
     _seed_admin_user()
     yield
 
 
+def _cors_origins() -> list[str]:
+    raw = os.getenv("FRAUD_CORS_ORIGINS", "").strip()
+    if raw:
+        return [o.strip() for o in raw.split(",") if o.strip()]
+    return ["http://127.0.0.1:8000", "http://localhost:8000"]
+
+
 app = FastAPI(title="FraudGuard API", version="2.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins(),
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
@@ -105,26 +131,26 @@ class LoginInput(BaseModel):
 
 
 class TransactionInput(BaseModel):
-    TransactionDT: Optional[float] = None
+    TransactionDT: float | None = Field(default=None, ge=0)
     TransactionAmt: float = Field(gt=0, le=1_000_000)
-    ProductCD: Optional[Literal["W", "H", "C", "S", "R"]] = "W"
-    card1: Optional[float] = 13926.0
-    card2: Optional[float] = 321.0
-    card3: Optional[float] = 150.0
-    card4: Optional[str] = "visa"
-    card5: Optional[float] = 226.0
-    card6: Optional[str] = "credit"
-    addr1: Optional[float] = 315.0
-    addr2: Optional[float] = 87.0
-    P_emaildomain: Optional[str] = "gmail.com"
-    R_emaildomain: Optional[str] = None
-    DeviceType: Optional[str] = "desktop"
-    DeviceInfo: Optional[str] = "Windows"
+    ProductCD: Literal["W", "H", "C", "S", "R"] | None = "W"
+    card1: float | None = 13926.0
+    card2: float | None = 321.0
+    card3: float | None = 150.0
+    card4: str | None = "visa"
+    card5: float | None = 226.0
+    card6: str | None = "credit"
+    addr1: float | None = 315.0
+    addr2: float | None = 87.0
+    P_emaildomain: str | None = "gmail.com"
+    R_emaildomain: str | None = None
+    DeviceType: str | None = "desktop"
+    DeviceInfo: str | None = "Windows"
 
 
 class ReviewUpdateInput(BaseModel):
     review_status: Literal["pending", "approved", "confirmed_fraud"]
-    review_notes: Optional[str] = Field(default=None, max_length=500)
+    review_notes: str | None = Field(default=None, max_length=500)
 
 
 @app.get("/")
@@ -137,10 +163,19 @@ def serve_index():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": "2.0.0"}
+    return {
+        "status": "ok",
+        "version": "2.0.0",
+        "policy": get_cached_policy(),
+    }
 
 
-@app.post("/auth/login")
+@app.get("/model-info")
+def model_info():
+    return get_model_info()
+
+
+@app.post("/auth/login", dependencies=[Depends(enforce_login_rate_limit)])
 def login(creds: LoginInput, request: Request):
     ip = _client_ip(request)
     ua = request.headers.get("user-agent", "")[:256]
@@ -175,34 +210,35 @@ def auth_events(limit: int = Query(default=50, ge=1, le=500), _: str = Depends(r
 @app.post("/predict", dependencies=[Depends(enforce_predict_rate_limit)])
 def predict(tx: TransactionInput):
     payload = tx.model_dump()
-    event_ts = float(payload["TransactionDT"]) if payload.get("TransactionDT") is not None else time.time()
+    allow_client_ts = not is_deployed() or os.getenv("FRAUD_ALLOW_CLIENT_TS", "").strip().lower() in {"1", "true", "yes"}
+    if allow_client_ts and payload.get("TransactionDT") is not None:
+        event_ts = float(payload["TransactionDT"])
+    else:
+        event_ts = time.time()
     payload["TransactionDT"] = event_ts
 
     card_group, matches_used, hist_feats = compute_live_history_features(payload, event_ts)
-    hour = int(time.gmtime(event_ts).tm_hour)
-    dow = int(time.gmtime(event_ts).tm_wday)
     is_round = int(float(payload["TransactionAmt"]).is_integer())
 
     model_input: dict[str, Any] = {
         **payload,
-        "tx_hour": hour,
-        "tx_dayofweek": dow,
         "is_round_amt": is_round,
         **hist_feats,
     }
     result = predict_transaction(model_input)
+    computed = {"is_round_amt": is_round, **{k: v for k, v in hist_feats.items() if k != "is_round_amt"}}
     log_id = insert_transaction_log(
         event_ts=event_ts,
         card_group=card_group,
         payload=payload,
-        computed_features={"is_round_amt": is_round, **hist_feats},
+        computed_features=computed,
         result=result,
     )
     return {
         "log_id": log_id,
         "card_group": card_group,
         "history_matches_used": matches_used,
-        "computed_features": {"is_round_amt": is_round, **hist_feats},
+        "computed_features": computed,
         **result,
     }
 
@@ -210,8 +246,8 @@ def predict(tx: TransactionInput):
 @app.get("/history")
 def history(
     limit: int = Query(default=25, ge=1, le=500),
-    decision: Optional[str] = None,
-    card_group: Optional[str] = None,
+    decision: str | None = None,
+    card_group: str | None = None,
     _: str = Depends(require_analyst),
 ):
     items = list_history(limit=limit, decision=decision, card_group=card_group)
@@ -256,31 +292,4 @@ def review_update(
 
 @app.get("/summary")
 def summary(_: str = Depends(require_analyst)):
-    with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT transaction_amt, risk_score, expected_dollar_exposure, decision, review_status FROM transactions"
-        ).fetchall()
-
-    total = len(rows)
-    counts = {"Approve": 0, "Verify": 0, "Block": 0}
-    reviews = {"pending": 0, "approved": 0, "confirmed_fraud": 0}
-    volume = exposure = risk_sum = 0.0
-
-    for r in rows:
-        amt = float(r["transaction_amt"])
-        volume += amt
-        exposure += float(r["expected_dollar_exposure"])
-        risk_sum += float(r["risk_score"])
-        if r["decision"] in counts:
-            counts[r["decision"]] += 1
-        if r["review_status"] in reviews:
-            reviews[r["review_status"]] += 1
-
-    return {
-        "total_transactions": total,
-        "total_volume_usd": round(volume, 2),
-        "total_expected_exposure_usd": round(exposure, 2),
-        "avg_risk_score": round(risk_sum / total, 4) if total else 0.0,
-        "decision_counts": counts,
-        "review_counts": reviews,
-    }
+    return get_summary_stats()

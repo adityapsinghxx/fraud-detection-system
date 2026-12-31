@@ -5,20 +5,28 @@ import json
 import os
 import secrets
 import time
+
 from fastapi import Header, HTTPException
 
-TOKEN_TTL_SECONDS = 86400
 
-
-def _is_deployed() -> bool:
+def is_deployed() -> bool:
     env = os.getenv("ENV", "").strip().lower()
     deployed = os.getenv("DEPLOYED", "").strip().lower()
     return env in {"prod", "production"} or deployed in {"1", "true", "yes"}
 
 
+def get_token_ttl_seconds() -> int:
+    raw = os.getenv("FRAUD_TOKEN_TTL_SECONDS", "28800").strip()
+    try:
+        ttl = int(raw)
+        return max(60, ttl)
+    except ValueError:
+        return 28800
+
+
 def get_auth_secret() -> str:
     secret = os.getenv("FRAUD_AUTH_SECRET", "").strip()
-    if _is_deployed() and (not secret or secret == "dev-secret-change-me"):
+    if is_deployed() and (not secret or secret == "dev-secret-change-me"):
         raise RuntimeError("Set FRAUD_AUTH_SECRET when deployed.")
     return secret or "dev-secret-change-me"
 
@@ -26,7 +34,7 @@ def get_auth_secret() -> str:
 def get_admin_credentials() -> tuple[str, str]:
     user = os.getenv("FRAUD_ADMIN_USER", "").strip()
     pwd = os.getenv("FRAUD_ADMIN_PASS", "").strip()
-    if _is_deployed() and (not user or not pwd):
+    if is_deployed() and (not user or not pwd):
         raise RuntimeError("Set admin credentials.")
     return (user or "analyst", pwd or "analyst123")
 
@@ -46,7 +54,8 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def create_access_token(username: str) -> str:
-    payload = {"sub": username, "exp": int(time.time()) + TOKEN_TTL_SECONDS}
+    ttl = get_token_ttl_seconds()
+    payload = {"sub": username, "exp": int(time.time()) + ttl}
     body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     sig = hmac.new(get_auth_secret().encode(), body.encode(), hashlib.sha256).hexdigest()
     return f"{body}.{sig}"

@@ -1,475 +1,489 @@
-const state = {
-  token: sessionStorage.getItem("fg_token") || "",
-  username: sessionStorage.getItem("fg_user") || "",
-  policy: null,
-  activeTab: "checkout",
-  lastResult: null,
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const money = (v) => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let token = sessionStorage.getItem("token");
+let currentUser = sessionStorage.getItem("username") || "";
+
+const base = {
+  TransactionAmt: 52.4,
+  ProductCD: "W",
+  card1: 13926,
+  card2: 321,
+  card3: 150,
+  card4: "visa",
+  card5: 226,
+  card6: "debit",
+  addr1: 315,
+  addr2: 87,
+  P_emaildomain: "gmail.com",
+  R_emaildomain: "",
+  DeviceType: "desktop",
+  DeviceInfo: "Windows",
 };
 
-const PRESETS = {
-  normal: {
-    TransactionAmt: 52.4,
-    ProductCD: "W",
-    card1: 13926,
-    card2: 321,
-    card3: 150,
-    card4: "visa",
-    card5: 226,
-    card6: "debit",
-    addr1: 315,
-    addr2: 87,
-    P_emaildomain: "gmail.com",
-    R_emaildomain: "",
-    DeviceType: "desktop",
-    DeviceInfo: "Windows",
-  },
-  new_device: {
-    TransactionAmt: 1850.0,
-    ProductCD: "W",
-    card1: 13926,
-    card2: 321,
-    card3: 150,
-    card4: "visa",
-    card5: 226,
-    card6: "debit",
-    addr1: 315,
-    addr2: 87,
-    P_emaildomain: "gmail.com",
-    R_emaildomain: "protonmail.com",
-    DeviceType: "mobile",
-    DeviceInfo: "iOS Device",
-  },
-  burst: {
-    TransactionAmt: 640.0,
-    ProductCD: "C",
-    card1: 9500,
-    card2: 555,
-    card3: 150,
-    card4: "mastercard",
-    card5: 199,
-    card6: "credit",
-    addr1: 204,
-    addr2: 87,
-    P_emaildomain: "yahoo.com",
-    R_emaildomain: "mail.ru",
-    DeviceType: "desktop",
-    DeviceInfo: "Linux",
-  },
+const PRODUCT_OPTIONS = [
+  ["W", "W — Web"],
+  ["H", "H — Home"],
+  ["C", "C — Card"],
+  ["S", "S — Service"],
+  ["R", "R — Recurring"],
+];
+
+const DATALISTS = {
+  card4: "card4-list",
+  card6: "card6-list",
+  DeviceType: "device-type-list",
 };
 
-const $ = (id) => document.getElementById(id);
+const presets = [
+  ["Everyday grocery", "$52 from the usual computer", {}],
+  [
+    "Big spend on a new phone",
+    "$1,850 to a protonmail address",
+    { TransactionAmt: 1850, R_emaildomain: "protonmail.com", DeviceType: "mobile", DeviceInfo: "iOS Device" },
+  ],
+  [
+    "Unfamiliar card",
+    "$640 by credit card from Linux",
+    {
+      TransactionAmt: 640,
+      ProductCD: "C",
+      card1: 9500,
+      card2: 555,
+      card4: "mastercard",
+      card5: 199,
+      card6: "credit",
+      addr1: 204,
+      P_emaildomain: "yahoo.com",
+      R_emaildomain: "mail.ru",
+      DeviceInfo: "Linux",
+    },
+  ],
+];
 
-function fmtUsd(val) {
-  return `$${Number(val || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
+const names = {
+  TransactionAmt: "Amount (USD)",
+  ProductCD: "Product code",
+  P_emaildomain: "Buyer’s email domain",
+  R_emaildomain: "Recipient’s email domain",
+  DeviceType: "Device type",
+  DeviceInfo: "Device",
+  card1: "Card ID",
+  card2: "Card code 2",
+  card3: "Card code 3",
+  card4: "Card network",
+  card5: "Card code 5",
+  card6: "Debit or credit",
+  addr1: "Billing region",
+  addr2: "Billing country code",
+  is_round_amt: "Round-number amount",
+  card_tx_count: "Past payments on card",
+  tx_count_1h: "Payments in last hour",
+  tx_count_24h: "Payments in last day",
+  amt_sum_24h: "Spend in last day",
+  amt_to_card_mean: "Amount vs card’s usual",
+  time_since_last_tx: "Time since last payment",
+  card_distinct_devices: "Devices used",
+  is_new_device_for_card: "New device",
+};
 
-function fmtPct(val) {
-  return `${(Number(val || 0) * 100).toFixed(2)}%`;
-}
+const mainFields = ["TransactionAmt", "ProductCD", "P_emaildomain", "R_emaildomain", "DeviceType", "DeviceInfo"];
 
-function authHeaders() {
-  return state.token ? { Authorization: `Bearer ${state.token}` } : {};
-}
-
-function setAuth(token, username) {
-  state.token = token || "";
-  state.username = username || "";
-  if (state.token) {
-    sessionStorage.setItem("fg_token", state.token);
-    sessionStorage.setItem("fg_user", state.username);
-    $("auth-user-pill").textContent = state.username;
-    $("auth-user-pill").classList.remove("hidden");
-    $("auth-btn").textContent = "Sign Out";
+for (const k of Object.keys(base)) {
+  const fieldId = `field-${k}`;
+  let input;
+  if (k === "ProductCD") {
+    input = `<select id="${fieldId}" name="${k}">${PRODUCT_OPTIONS.map(([val, text]) => `<option value="${val}">${text}</option>`).join("")}</select>`;
   } else {
-    sessionStorage.removeItem("fg_token");
-    sessionStorage.removeItem("fg_user");
-    $("auth-user-pill").classList.add("hidden");
-    $("auth-btn").textContent = "Sign In";
+    const isNum = typeof base[k] === "number";
+    const listAttr = DATALISTS[k] ? `list="${DATALISTS[k]}"` : "";
+    const reqAttr = k === "TransactionAmt" ? 'required min="0.01"' : "";
+    input = `<input id="${fieldId}" name="${k}" ${isNum ? 'type="number" step="any"' : ""} ${listAttr} ${reqAttr}>`;
   }
+  $(mainFields.includes(k) ? "#main-fields" : "#more-fields").insertAdjacentHTML(
+    "beforeend",
+    `<label for="${fieldId}">${esc(names[k])}${input}</label>`
+  );
 }
 
-function openLoginModal() {
-  $("login-error").textContent = "";
-  $("login-modal").classList.remove("hidden");
-  $("login-username").focus();
-}
+const form = $("#form");
+const fill = (v) => Object.entries({ ...base, ...v }).forEach(([k, x]) => (form.elements[k].value = x));
+fill({});
 
-function closeLoginModal() {
-  $("login-modal").classList.add("hidden");
-}
-
-function setTab(tab) {
-  state.activeTab = tab;
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
-    const active = btn.dataset.tab === tab;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", String(active));
-  });
-  document.querySelectorAll(".tab-panel").forEach((panel) => {
-    panel.classList.toggle("active", panel.id === `tab-${tab}`);
-  });
-  if (tab === "review") loadReviewQueue();
-  if (tab === "summary") loadSummaryAndAudit();
-}
-
-function applyPreset(name) {
-  const p = PRESETS[name];
-  if (!p) return;
-  for (const [k, v] of Object.entries(p)) {
-    const el = $(k);
-    if (el) el.value = v;
-  }
-}
-
-function collectPayload() {
-  const numOrNull = (id) => {
-    const raw = $(id).value.trim();
-    if (raw === "") return null;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : null;
+presets.forEach(([title, text, values]) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.innerHTML = `<b>${esc(title)}</b><br><span class="muted">${esc(text)}</span>`;
+  b.onclick = () => {
+    fill(values);
+    form.requestSubmit();
   };
-  const strOrNull = (id) => {
-    const raw = $(id).value.trim();
-    return raw === "" ? null : raw;
-  };
-  return {
-    TransactionAmt: Number($("TransactionAmt").value),
-    ProductCD: $("ProductCD").value,
-    card1: numOrNull("card1"),
-    card2: numOrNull("card2"),
-    card3: numOrNull("card3"),
-    card4: strOrNull("card4"),
-    card5: numOrNull("card5"),
-    card6: strOrNull("card6"),
-    addr1: numOrNull("addr1"),
-    addr2: numOrNull("addr2"),
-    P_emaildomain: strOrNull("P_emaildomain"),
-    R_emaildomain: strOrNull("R_emaildomain"),
-    DeviceType: strOrNull("DeviceType"),
-    DeviceInfo: strOrNull("DeviceInfo"),
-  };
-}
-
-function renderPrediction(data) {
-  state.lastResult = data;
-  $("result-empty").classList.add("hidden");
-  $("result-content").classList.remove("hidden");
-
-  const decision = data.decision || "Approve";
-  const badge = $("decision-badge");
-  badge.textContent = decision;
-  badge.className = `decision-badge badge-${decision.toLowerCase()}`;
-  $("decision-reason").textContent = data.decision_reason || "";
-  $("risk-pct").textContent = fmtPct(data.risk_score);
-  $("result-meta").textContent = `Log #${data.log_id} · ${data.policy_mode || "policy"}`;
-
-  const pct = Math.max(0, Math.min(100, Number(data.risk_score || 0) * 100));
-  const fill = $("gauge-fill");
-  fill.style.width = `${pct}%`;
-  fill.style.background =
-    decision === "Block" ? "var(--block)" : decision === "Verify" ? "var(--verify)" : "var(--approve)";
-
-  const bt = state.policy?.baseline_thresholds || {};
-  const tv = Number(bt.t_verify ?? 0.03);
-  const tb = Number(bt.t_block ?? 0.55);
-  $("marker-verify").style.left = `${Math.min(100, tv * 100)}%`;
-  $("marker-block").style.left = `${Math.min(100, tb * 100)}%`;
-  $("gauge-thresholds-label").textContent = `Verify ${(tv * 100).toFixed(1)}% · Block ${(tb * 100).toFixed(1)}%`;
-
-  const costs = data.expected_costs || {};
-  $("cost-grid").innerHTML = ["Approve", "Verify", "Block"]
-    .map(
-      (k) => `<div class="mini-stat"><div class="label">${k}</div><div class="val">${fmtUsd(costs[k])}</div></div>`
-    )
-    .join("");
-
-  const feats = data.computed_features || {};
-  $("history-card").classList.remove("hidden");
-  $("card-group-pill").textContent = `${data.card_group || "isolated"} (${data.history_matches_used ?? 0} prior)`;
-  $("computed-features-grid").innerHTML = Object.entries(feats)
-    .map(
-      ([k, v]) => `<div class="mini-stat"><div class="label">${k}</div><div class="val">${v}</div></div>`
-    )
-    .join("");
-
-  const reasons = data.top_reasons || [];
-  if (reasons.length) {
-    $("shap-card").classList.remove("hidden");
-    const maxAbs = Math.max(...reasons.map((r) => Math.abs(Number(r.contribution || 0))), 0.01);
-    $("shap-chart").innerHTML = reasons
-      .map((r) => {
-        const val = Number(r.contribution || 0);
-        const width = Math.min(50, (Math.abs(val) / maxAbs) * 50);
-        const cls = val >= 0 ? "pos" : "neg";
-        return `
-          <div class="shap-row">
-            <span title="${r.feature}">${r.feature}</span>
-            <div class="shap-track">
-              <div class="shap-center"></div>
-              <div class="shap-bar ${cls}" style="width:${width}%"></div>
-            </div>
-            <span>${val >= 0 ? "+" : ""}${val.toFixed(3)}</span>
-          </div>`;
-      })
-      .join("");
-  } else {
-    $("shap-card").classList.add("hidden");
-  }
-}
-
-async function submitPrediction(ev) {
-  ev.preventDefault();
-  $("form-error").textContent = "";
-  $("submit-btn").disabled = true;
-  try {
-    const res = await fetch("/predict", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(collectPayload()),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      $("form-error").textContent = data.detail || `Request failed (${res.status})`;
-      return;
-    }
-    renderPrediction(data);
-  } catch (err) {
-    $("form-error").textContent = err.message || "Network error";
-  } finally {
-    $("submit-btn").disabled = false;
-  }
-}
-
-async function loadHealth() {
-  try {
-    const res = await fetch("/health");
-    if (!res.ok) return;
-    const data = await res.json();
-    state.policy = data.policy || null;
-    $("system-subtitle").textContent = `v${data.version || "2.0.0"} · Platt · ${state.policy?.active_policy || "policy"}`;
-  } catch {
-    $("system-subtitle").textContent = "Offline";
-  }
-}
-
-async function loadReviewQueue() {
-  const container = $("review-list");
-  if (!state.token) {
-    container.innerHTML = `<div class="empty-state">Sign in as an analyst to inspect and resolve cases.</div>`;
-    return;
-  }
-  const status = $("review-status-filter").value;
-  const sortBy = $("review-sort-filter").value;
-  const res = await fetch(`/review?status=${encodeURIComponent(status)}&sort_by=${encodeURIComponent(sortBy)}`, {
-    headers: authHeaders(),
-  });
-  if (res.status === 401) {
-    setAuth("", "");
-    container.innerHTML = `<div class="empty-state">Session expired. Sign in again.</div>`;
-    return;
-  }
-  const data = await res.json();
-  const items = data.items || [];
-  const pendingCount = items.filter((i) => i.review_status === "pending").length;
-  const badge = $("pending-badge");
-  badge.textContent = String(pendingCount);
-  badge.classList.toggle("hidden", pendingCount === 0);
-
-  if (!items.length) {
-    container.innerHTML = `<div class="empty-state">No cases match this filter.</div>`;
-    return;
-  }
-  container.innerHTML = items
-    .map(
-      (item) => `
-      <div class="review-item" data-id="${item.id}">
-        <div class="review-top">
-          <div>
-            <strong>#${item.id}</strong> · <span class="decision-badge badge-${String(item.decision).toLowerCase()}">${item.decision}</span>
-            <span class="muted small">${item.card_group || "isolated"}</span>
-          </div>
-          <div><strong>${fmtUsd(item.transaction_amt)}</strong> · Exposure ${fmtUsd(item.expected_dollar_exposure)}</div>
-        </div>
-        <div class="review-meta muted small" style="margin-top:0.35rem;">
-          <span>Risk ${fmtPct(item.risk_score)}</span>
-          <span>Status: ${item.review_status}</span>
-          <span>${item.decision_reason || ""}</span>
-        </div>
-        <div class="review-actions">
-          <input type="text" class="review-note-input" placeholder="Optional analyst note" value="${item.review_notes || ""}" />
-          <button type="button" class="btn-approve" data-action="approved">Approve Genuine</button>
-          <button type="button" class="btn-fraud" data-action="confirmed_fraud">Confirm Fraud</button>
-        </div>
-      </div>`
-    )
-    .join("");
-
-  container.querySelectorAll(".review-item").forEach((el) => {
-    const id = Number(el.dataset.id);
-    const noteInput = el.querySelector(".review-note-input");
-    el.querySelectorAll("[data-action]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        await fetch(`/review/${id}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
-          body: JSON.stringify({ review_status: btn.dataset.action, review_notes: noteInput.value.trim() || null }),
-        });
-        loadReviewQueue();
-        if (state.activeTab === "summary") loadSummaryAndAudit();
-      });
-    });
-  });
-}
-
-async function loadSummaryAndAudit() {
-  if (!state.token) {
-    $("summary-kpis").innerHTML = `<div class="empty-state">Sign in as an analyst to view ledger metrics and audit logs.</div>`;
-    $("history-tbody").innerHTML = "";
-    $("login-events-tbody").innerHTML = "";
-    return;
-  }
-
-  const decisionFilter = $("history-decision-filter").value;
-  const [sumRes, histRes, evRes] = await Promise.all([
-    fetch("/summary", { headers: authHeaders() }),
-    fetch(`/history?limit=50${decisionFilter ? `&decision=${encodeURIComponent(decisionFilter)}` : ""}`, {
-      headers: authHeaders(),
-    }),
-    fetch("/auth/events?limit=25", { headers: authHeaders() }),
-  ]);
-
-  if ([sumRes.status, histRes.status, evRes.status].includes(401)) {
-    setAuth("", "");
-    return;
-  }
-
-  const sum = await sumRes.json();
-  $("summary-kpis").innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">Transactions</div><div class="kpi-value">${sum.total_transactions}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Volume</div><div class="kpi-value">${fmtUsd(sum.total_volume_usd)}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Expected Exposure</div><div class="kpi-value">${fmtUsd(sum.total_expected_exposure_usd)}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Avg Risk</div><div class="kpi-value">${fmtPct(sum.avg_risk_score)}</div></div>`;
-
-  const dc = sum.decision_counts || {};
-  const total = Math.max(1, sum.total_transactions || 1);
-  const pApp = ((dc.Approve || 0) / total) * 100;
-  const pVer = ((dc.Verify || 0) / total) * 100;
-  const pBlk = ((dc.Block || 0) / total) * 100;
-  $("decision-mix-bar").innerHTML = `
-    <div class="mix-bar">
-      <div style="width:${pApp}%;background:var(--approve)"></div>
-      <div style="width:${pVer}%;background:var(--verify)"></div>
-      <div style="width:${pBlk}%;background:var(--block)"></div>
-    </div>
-    <div class="mix-legend">
-      <span>Approve: ${dc.Approve || 0}</span>
-      <span>Verify: ${dc.Verify || 0}</span>
-      <span>Block: ${dc.Block || 0}</span>
-    </div>`;
-
-  const policy = state.policy || {};
-  $("policy-mode-pill").textContent = policy.active_policy || "amount_aware";
-  $("policy-details").innerHTML = ["F", "s", "d", "m", "K"]
-    .map((k) => `<div class="mini-stat"><div class="label">${k}</div><div class="val">${policy[k] ?? "—"}</div></div>`)
-    .join("");
-
-  const hist = (await histRes.json()).items || [];
-  $("history-tbody").innerHTML = hist
-    .map(
-      (r) => `
-      <tr data-row-id="${r.id}">
-        <td>${r.id}</td>
-        <td>${r.card_group || "—"}</td>
-        <td>${fmtUsd(r.transaction_amt)}</td>
-        <td>${fmtPct(r.risk_score)}</td>
-        <td>${fmtUsd(r.expected_dollar_exposure)}</td>
-        <td><span class="decision-badge badge-${String(r.decision).toLowerCase()}">${r.decision}</span></td>
-        <td>${r.review_status}</td>
-        <td>${String(r.created_at || "").slice(0, 19).replace("T", " ")}</td>
-      </tr>`
-    )
-    .join("");
-
-  $("history-tbody").querySelectorAll("tr[data-row-id]").forEach((tr) => {
-    tr.addEventListener("click", () => inspectTx(Number(tr.dataset.rowId)));
-  });
-
-  const events = (await evRes.json()).items || [];
-  $("login-events-tbody").innerHTML = events
-    .map(
-      (e) => `
-      <tr>
-        <td>${e.id}</td>
-        <td>${e.username}</td>
-        <td>${e.success ? "Success" : "Failed"}</td>
-        <td>${e.client_ip || "—"}</td>
-        <td>${(e.user_agent || "—").slice(0, 36)}</td>
-        <td>${String(e.created_at || "").slice(0, 19).replace("T", " ")}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-async function inspectTx(txId) {
-  const res = await fetch(`/transactions/${txId}`, { headers: authHeaders() });
-  if (!res.ok) return;
-  const item = await res.json();
-  $("modal-title").textContent = `Transaction #${item.id} — ${item.decision}`;
-  $("modal-body").innerHTML = `<pre style="white-space:pre-wrap;font-size:0.8rem;margin:0;">${JSON.stringify(item, null, 2)}</pre>`;
-  $("inspect-modal").classList.remove("hidden");
-}
-
-function initEvents() {
-  document.querySelectorAll(".tab-btn").forEach((btn) => btn.addEventListener("click", () => setTab(btn.dataset.tab)));
-  document.querySelectorAll("[data-preset]").forEach((btn) => btn.addEventListener("click", () => applyPreset(btn.dataset.preset)));
-  $("predict-form").addEventListener("submit", submitPrediction);
-
-  $("auth-btn").addEventListener("click", () => {
-    if (state.token) {
-      setAuth("", "");
-      if (state.activeTab === "review") loadReviewQueue();
-      if (state.activeTab === "summary") loadSummaryAndAudit();
-    } else {
-      openLoginModal();
-    }
-  });
-
-  $("login-close").addEventListener("click", closeLoginModal);
-  $("login-backdrop").addEventListener("click", closeLoginModal);
-  $("modal-close").addEventListener("click", () => $("inspect-modal").classList.add("hidden"));
-  $("modal-backdrop").addEventListener("click", () => $("inspect-modal").classList.add("hidden"));
-
-  $("login-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    $("login-error").textContent = "";
-    const res = await fetch("/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        username: $("login-username").value.trim(),
-        password: $("login-password").value,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      $("login-error").textContent = data.detail || "Sign-in failed.";
-      return;
-    }
-    setAuth(data.access_token, data.username);
-    closeLoginModal();
-    if (state.activeTab === "review") loadReviewQueue();
-    if (state.activeTab === "summary") loadSummaryAndAudit();
-  });
-
-  $("refresh-review-btn").addEventListener("click", loadReviewQueue);
-  $("review-status-filter").addEventListener("change", loadReviewQueue);
-  $("review-sort-filter").addEventListener("change", loadReviewQueue);
-  $("refresh-summary-btn").addEventListener("click", loadSummaryAndAudit);
-  $("history-decision-filter").addEventListener("change", loadSummaryAndAudit);
-}
-
-document.addEventListener("DOMContentLoaded", async () => {
-  if (state.token) setAuth(state.token, state.username);
-  initEvents();
-  await loadHealth();
+  $("#presets").append(b);
 });
+
+async function api(url, body) {
+  const headers = {
+    "Content-Type": "application/json",
+    ...(token && { Authorization: `Bearer ${token}` }),
+  };
+  const res = await fetch(url, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token && url !== "/auth/login") setToken(null, "");
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`);
+  return data;
+}
+
+const bars = (rows) => {
+  const max = Math.max(...rows.map((r) => Number(r[1]) || 0), 0.001);
+  return rows
+    .map(
+      ([lbl, v, text, color]) =>
+        `<div class="bar"><span>${esc(lbl)}</span><span><i style="width:${((Number(v) || 0) / max) * 100}%;background:${esc(color || "")}"></i></span><span>${esc(text ?? v)}</span></div>`
+    )
+    .join("");
+};
+
+const label = (f) => names[f] || f;
+
+function renderDriversHtml(reasons) {
+  if (!reasons || !reasons.length) return '<p class="muted small">No feature drivers available.</p>';
+  const max = Math.max(...reasons.map((r) => Math.abs(Number(r.shap_value) || 0)), 0.001);
+  return reasons
+    .map((r) => {
+      const val = Number(r.shap_value) || 0;
+      const up = val > 0;
+      return `<div class="bar"><span>${esc(label(r.feature))}</span><span><i style="width:${(Math.abs(val) / max) * 100}%;background:${up ? "#dc2626" : "#16a34a"}"></i></span><span>${up ? "Risk ↑" : "Risk ↓"}</span></div>`;
+    })
+    .join("");
+}
+
+function renderHistoryKv(feats) {
+  const entries = Object.entries(feats || {});
+  if (!entries.length) return "";
+  return `<details><summary>Card history signals</summary><div class="kv-grid">${entries
+    .map(([k, v]) => `<div class="kv-box"><div class="k">${esc(label(k))}</div><div class="v">${esc(v)}</div></div>`)
+    .join("")}</div></details>`;
+}
+
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  $("#error").textContent = "";
+  const btn = $("#submit-btn");
+  btn.disabled = true;
+  const body = Object.fromEntries(
+    Object.keys(base).map((k) => {
+      const v = form.elements[k].value.trim();
+      return [k, v === "" ? null : typeof base[k] === "number" ? Number(v) : v];
+    })
+  );
+  try {
+    const d = await api("/predict", body);
+    const title =
+      { Approve: "✓ Payment approved", Verify: "! Verify with customer", Block: "✕ Payment blocked" }[d.decision] ||
+      d.decision;
+    $("#result").innerHTML = `<div class="verdict ${esc(d.decision)}">${esc(title)}</div>
+      <p><span class="big">${(Number(d.risk_score || 0) * 100).toFixed(1)}%</span> fraud risk</p>
+      <p class="muted small">${esc(d.decision_reason || "")}</p>
+      <h2>Expected cost of each choice</h2>
+      ${bars(Object.entries(d.expected_costs || {}).map(([k, v]) => [k, v, money(v)]))}
+      <p class="muted small">The cheapest choice wins, so larger payments are treated more strictly.</p>
+      <h2>Main reasons</h2>
+      ${renderDriversHtml(d.top_reasons)}
+      <p class="muted small">${Number(d.history_matches_used ?? 0)} earlier payments found for card <code>${esc(d.card_group || "isolated")}</code>.</p>
+      ${renderHistoryKv(d.computed_features)}`;
+    if (token) refreshPendingBadge();
+  } catch (err) {
+    $("#error").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+function renderTable(items, review) {
+  if (!items.length) return '<p class="muted">Nothing here yet.</p>';
+  return `<div class="scroll"><table>
+    <thead><tr>
+      <th>ID</th>
+      <th>Card</th>
+      <th>Amount</th>
+      <th>Risk</th>
+      <th>Decision</th>
+      <th>${review ? "Signal &amp; Action" : "Status &amp; Time"}</th>
+    </tr></thead>
+    <tbody>${items
+      .map((t) => {
+        const ctx = review
+          ? `<div class="small muted" style="margin-bottom:.35rem">${esc(t.decision_reason || t.review_status)}</div>
+             <div class="action-group">
+               <input type="text" class="note-input" placeholder="Note (optional)" value="${esc(t.review_notes || "")}">
+               <button type="button" class="btn-sm" data-id="${Number(t.id)}" data-s="approved">Genuine</button>
+               <button type="button" class="btn-sm" data-id="${Number(t.id)}" data-s="confirmed_fraud">Fraud</button>
+             </div>`
+          : `<div>${esc(t.review_status)}</div><div class="small muted">${esc(new Date(t.created_at).toLocaleString())}</div>`;
+        return `<tr class="clickable" data-inspect-id="${Number(t.id)}">
+          <td>#${Number(t.id)}</td>
+          <td>${esc(t.card_group || "isolated")}</td>
+          <td>${money(t.transaction_amt)}</td>
+          <td>${(Number(t.risk_score || 0) * 100).toFixed(1)}%</td>
+          <td><span class="tag ${esc(t.decision)}">${esc(t.decision)}</span></td>
+          <td>${ctx}</td>
+        </tr>`;
+      })
+      .join("")}</tbody>
+  </table></div>`;
+}
+
+async function inspectTransaction(txId) {
+  try {
+    const item = await api(`/transactions/${Number(txId)}`);
+    $("#inspect-title").textContent = `Transaction #${item.id} — ${item.decision}`;
+    $("#inspect-body").innerHTML = `
+      <div class="verdict ${esc(item.decision)}" style="font-size:1.1rem">${esc(item.decision)} · ${(Number(item.risk_score || 0) * 100).toFixed(1)}% risk</div>
+      <p class="muted small">${esc(item.decision_reason || "")}</p>
+      <div class="kv-grid">
+        <div class="kv-box"><div class="k">Amount</div><div class="v">${money(item.transaction_amt)}</div></div>
+        <div class="kv-box"><div class="k">Exposure</div><div class="v">${money(item.expected_dollar_exposure)}</div></div>
+        <div class="kv-box"><div class="k">Card group</div><div class="v">${esc(item.card_group || "isolated")}</div></div>
+        <div class="kv-box"><div class="k">Review status</div><div class="v">${esc(item.review_status)}</div></div>
+        <div class="kv-box"><div class="k">Reviewed by</div><div class="v">${esc(item.reviewed_by || "—")}</div></div>
+        <div class="kv-box"><div class="k">Notes</div><div class="v">${esc(item.review_notes || "—")}</div></div>
+      </div>
+      <h2>Main reasons</h2>
+      ${renderDriversHtml(item.top_reasons)}
+      ${renderHistoryKv(item.computed_features)}
+    `;
+    $("#inspect-dialog").showModal();
+  } catch (err) {
+    showErr(err);
+  }
+}
+
+async function refreshPendingBadge() {
+  const badge = $("#pending-badge");
+  if (!token) {
+    badge.classList.add("hidden");
+    return;
+  }
+  try {
+    const res = await api("/review?status=pending&limit=500");
+    const count = Number(res.count || 0);
+    badge.textContent = String(count);
+    badge.classList.toggle("hidden", count === 0);
+  } catch {
+    badge.classList.add("hidden");
+  }
+}
+
+async function loadCases() {
+  $("#case-error").textContent = "";
+  if (!token) return ($("#case-list").innerHTML = '<p class="card">Sign in to review cases.</p>');
+  const status = $("#case-status").value;
+  const sortBy = $("#case-sort").value;
+  const data = await api(`/review?status=${encodeURIComponent(status)}&sort_by=${encodeURIComponent(sortBy)}`);
+  $("#case-list").innerHTML = `<div class="card">${renderTable(data.items || [], true)}</div>`;
+  if (status === "pending") {
+    const badge = $("#pending-badge");
+    badge.textContent = String(data.count || 0);
+    badge.classList.toggle("hidden", (data.count || 0) === 0);
+  } else {
+    refreshPendingBadge();
+  }
+}
+
+$("#case-list").onclick = async (e) => {
+  if (e.target.closest("input")) return;
+  const btn = e.target.closest("button[data-id]");
+  if (btn) {
+    const { id, s } = btn.dataset;
+    const noteEl = btn.closest("td")?.querySelector(".note-input");
+    const note = noteEl ? noteEl.value.trim() : "";
+    $("#case-error").textContent = "";
+    btn.disabled = true;
+    try {
+      await api(`/review/${id}`, { review_status: s, review_notes: note || null });
+      await loadCases();
+    } catch (err) {
+      $("#case-error").textContent = err.message;
+      btn.disabled = false;
+    }
+    return;
+  }
+  const row = e.target.closest("tr[data-inspect-id]");
+  if (row) inspectTransaction(row.dataset.inspectId);
+};
+
+async function loadDash() {
+  $("#dash-error").textContent = "";
+  const m = await api("/model-info");
+  const pct = (v) => (v == null ? "n/a" : `${v}%`);
+  const stat = (n, t) => `<div class="card"><div class="big">${esc(n)}</div><div class="muted small">${esc(t)}</div></div>`;
+  let html = `<h2>Model on unseen test data</h2>
+    <div class="row three">
+      ${stat(m.roc_auc != null ? Number(m.roc_auc).toFixed(3) : "n/a", "ROC-AUC")}
+      ${stat(m.pr_auc != null ? Number(m.pr_auc).toFixed(3) : "n/a", "PR-AUC")}
+      ${stat(pct(m.fraud_recall_pct), "of fraud verified or blocked")}
+    </div>`;
+  if (!token) {
+    $("#dash-body").innerHTML = html + '<p class="card">Sign in to see live activity.</p>';
+    return;
+  }
+  const [s, h, ev] = await Promise.all([api("/summary"), api("/history?limit=15"), api("/auth/events?limit=10")]);
+  const c = s.decision_counts || { Approve: 0, Verify: 0, Block: 0 };
+  const total = Number(s.total_transactions || 0);
+  const donutGradient =
+    total > 0
+      ? (() => {
+          const a = (c.Approve / total) * 100;
+          const v = a + (c.Verify / total) * 100;
+          return `conic-gradient(#16a34a 0 ${a}%,#d97706 0 ${v}%,#dc2626 0)`;
+        })()
+      : "conic-gradient(#e2e8f0 0 100%)";
+
+  const bands = s.risk_bands || [0, 0, 0, 0, 0];
+  const bandRows = ["Under 5%", "5–15%", "15–30%", "30–60%", "60% or more"].map((n, i) => [n, bands[i] || 0]);
+  const driverRows = (s.top_drivers || []).map(([f, x]) => [label(f), x, Number(x).toFixed(0)]);
+
+  html += `<h2>Live activity</h2>
+    <div class="row three">
+      ${stat(total, "payments checked")}
+      ${stat(money(s.total_volume_usd), "total value")}
+      ${stat(money(s.total_expected_exposure_usd), "expected fraud exposure")}
+    </div>
+    <div class="row two">
+      <div class="card">
+        <h2>Decisions</h2>
+        <div class="donut" style="--g:${donutGradient}"></div>
+        ${total === 0 ? '<p class="muted small" style="text-align:center">No payments checked yet.</p>' : ""}
+        ${bars([["Approve", c.Approve, null, "#16a34a"], ["Verify", c.Verify, null, "#d97706"], ["Block", c.Block, null, "#dc2626"]])}
+      </div>
+      <div class="card">
+        <h2>Payments by risk level</h2>
+        ${bars(bandRows)}
+        <h2 style="margin-top:1.1rem">What pushes risk up most</h2>
+        ${driverRows.length ? bars(driverRows) : '<p class="muted small">No flagged payments yet.</p>'}
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:1rem">
+      <h2>Latest payments</h2>
+      ${renderTable(h.items || [], false)}
+    </div>
+    <div class="card">
+      <h2>Recent sign-ins</h2>
+      ${
+        (ev.items || []).length
+          ? `<div class="scroll"><table><thead><tr><th>ID</th><th>User</th><th>Outcome</th><th>IP</th><th>Agent</th><th>Time</th></tr></thead><tbody>${ev.items
+              .map(
+                (e) =>
+                  `<tr><td>#${Number(e.id)}</td><td>${esc(e.username)}</td><td>${e.success ? "Success" : "Failed"}</td><td>${esc(e.client_ip || "—")}</td><td>${esc((e.user_agent || "—").slice(0, 38))}</td><td>${esc(new Date(e.created_at).toLocaleString())}</td></tr>`
+              )
+              .join("")}</tbody></table></div>`
+          : '<p class="muted">No sign-in events recorded yet.</p>'
+      }
+    </div>`;
+  $("#dash-body").innerHTML = html;
+}
+
+$("#dash-body").onclick = (e) => {
+  const row = e.target.closest("tr[data-inspect-id]");
+  if (row) inspectTransaction(row.dataset.inspectId);
+};
+
+const showErr = (err) => {
+  const id = $("section.on").id;
+  if (id === "cases") $("#case-error").textContent = err.message;
+  else if (id === "dash") $("#dash-error").textContent = err.message;
+  else $("#error").textContent = err.message;
+};
+
+const load = () => {
+  const id = $("section.on").id;
+  if (id === "cases") loadCases().catch(showErr);
+  if (id === "dash") loadDash().catch(showErr);
+};
+
+function setToken(t, user = "") {
+  token = t;
+  currentUser = t ? user : "";
+  if (t) {
+    sessionStorage.setItem("token", t);
+    sessionStorage.setItem("username", currentUser);
+    $("#user-pill").textContent = currentUser;
+    $("#user-pill").classList.remove("hidden");
+  } else {
+    sessionStorage.removeItem("token");
+    sessionStorage.removeItem("username");
+    $("#user-pill").classList.add("hidden");
+  }
+  $("#auth").textContent = t ? "Sign out" : "Sign in";
+}
+
+document.querySelectorAll("[data-tab]").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll("[data-tab], section").forEach((el) =>
+      el.classList.toggle("on", el === b || el.id === b.dataset.tab)
+    );
+    load();
+  };
+});
+
+$("#case-status").onchange = () => loadCases().catch(showErr);
+$("#case-sort").onchange = () => loadCases().catch(showErr);
+$("#refresh-cases").onclick = () => loadCases().catch(showErr);
+$("#refresh-dash").onclick = () => loadDash().catch(showErr);
+
+$("#auth").onclick = () => {
+  if (token) {
+    setToken(null, "");
+    refreshPendingBadge();
+    load();
+  } else {
+    $("#login-error").textContent = "";
+    $("#login").showModal();
+  }
+};
+
+$("#cancel").onclick = () => $("#login").close();
+$("#inspect-close").onclick = () => $("#inspect-dialog").close();
+
+["login", "inspect-dialog"].forEach((id) => {
+  const dlg = document.getElementById(id);
+  dlg.addEventListener("click", (e) => {
+    const r = dlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+      dlg.close();
+    }
+  });
+});
+
+$("#login-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("#login-error").textContent = "";
+  const btn = $("#login-submit");
+  btn.disabled = true;
+  try {
+    const res = await api("/auth/login", Object.fromEntries(new FormData(e.target)));
+    setToken(res.access_token, res.username);
+    $("#login").close();
+    e.target.reset();
+    refreshPendingBadge();
+    load();
+  } catch (err) {
+    $("#login-error").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+(async () => {
+  if (token) {
+    try {
+      const me = await api("/auth/me");
+      setToken(token, me.username);
+      refreshPendingBadge();
+    } catch {
+      setToken(null, "");
+    }
+  } else {
+    setToken(null, "");
+  }
+})();

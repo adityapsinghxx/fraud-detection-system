@@ -146,6 +146,16 @@ class TransactionInput(BaseModel):
     R_emaildomain: str | None = None
     DeviceType: str | None = "desktop"
     DeviceInfo: str | None = "Windows"
+    dist1: float | None = Field(default=None, ge=0)
+    M1: str | None = None
+    M2: str | None = None
+    M3: str | None = None
+    M4: str | None = None
+    M5: str | None = None
+    M6: str | None = None
+    M7: str | None = None
+    M8: str | None = None
+    M9: str | None = None
 
 
 class ReviewUpdateInput(BaseModel):

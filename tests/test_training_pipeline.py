@@ -58,7 +58,15 @@ def _make_synthetic_ieee_cis(n_rows: int = 360) -> pd.DataFrame:
             "dist1": rng.uniform(0, 500, size=n_rows),
             "C1": rng.integers(1, 10, size=n_rows),
             "D1": rng.integers(0, 200, size=n_rows),
+            "M1": rng.choice(["T", "F", None], size=n_rows),
+            "M2": rng.choice(["T", "F", None], size=n_rows),
+            "M3": rng.choice(["T", "F", None], size=n_rows),
             "M4": rng.choice(["M0", "M1", "M2", None], size=n_rows),
+            "M5": rng.choice(["T", "F", None], size=n_rows),
+            "M6": rng.choice(["T", "F", None], size=n_rows),
+            "M7": rng.choice(["T", "F", None], size=n_rows),
+            "M8": rng.choice(["T", "F", None], size=n_rows),
+            "M9": rng.choice(["T", "F", None], size=n_rows),
             "isFraud": y,
         }
     )
@@ -81,15 +89,17 @@ def test_end_to_end_training_ablation_and_policy_constraint(tmp_path: Path):
     assert (models_dir / "ablation_report.md").exists()
     assert config_path.exists()
 
-    # 4 deployable stages + 1 offline reference stage (since dist1/C1/D1/M4 exist)
-    assert len(artifacts["ablation_study"]) == 5
+    # 5 deployable stages + 1 offline reference stage (since dist1/M4 + C1/D1 exist)
+    assert len(artifacts["ablation_study"]) == 6
     assert [s["stage_id"] for s in artifacts["ablation_study"]] == [
         "stage_0_lr_raw",
         "stage_1_lgb_raw",
         "stage_2_lgb_v2",
         "stage_3_lgb_v3",
-        "stage_4_offline_ref",
+        "stage_4_lgb_v4_gateway",
+        "stage_5_offline_ref",
     ]
+    assert artifacts["ablation_study"][-2]["deployable"] is True
     assert artifacts["ablation_study"][-1]["deployable"] is False
     assert len(artifacts["calibration_comparison"]) == 3
     assert len(artifacts["policy_comparison"]) == 4

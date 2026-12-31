@@ -161,6 +161,7 @@ def test_batch_and_single_v3_feature_parity_and_cross_entity():
     assert batch.loc[4, "is_new_product_for_card"] == 1
     assert batch.loc[4, "is_new_email_for_card"] == 1
     assert batch.loc[4, "amt_zscore_card"] > 0.0
+    assert batch.loc[4, "card_id_tenure_hours"] == pytest.approx((19600 - 1000) / 3600.0)
 
 
 def test_zero_future_leakage():
@@ -187,9 +188,12 @@ def test_zero_future_leakage():
 
 
 def test_apply_feature_schema_and_feature_tiers():
+    from src.features import V3_APP_FEATURES
+
     assert len(RAW_APP_FEATURES) == 14
     assert len(V2_APP_FEATURES) == 23
-    assert len(APP_FEATURES) == 55
+    assert len(V3_APP_FEATURES) == 51
+    assert len(APP_FEATURES) == 61
     df = pd.DataFrame([{"ProductCD": "UNSEEN_CODE", "TransactionAmt": "42.5"}])
     cat_levels = {"ProductCD": ["C", "H", "R", "S", "W"]}
     out = apply_feature_schema(df, ["ProductCD", "TransactionAmt"], cat_levels)

@@ -8,13 +8,14 @@ An end-to-end machine learning fraud detection platform built on the Kaggle **IE
 
 ## Key Engineering Highlights
 
-* **Zero Training–Serving Feature Skew (v3 `55`-Feature Engine):** Both batch training (`src/features.py`) and live API inference (`api/main.py` + `api/db.py`) share the exact same feature logic—covering 14 payment/card/device attributes plus 41 backward-looking engineered signals:
-  * **Primary `card1_card2_addr1` velocity & stats:** `5m / 1h / 6h / 24h` counts, spend sums, velocity acceleration, Welford spend `z-score`, `amt_to_card_mean`, `amt_cents`, `log_amt`, distinct devices/products/emails, and new-device/product/email flags.
-  * **Missing-`addr1` fallback (`card1_card2`):** Recovers velocity tracking for digital/international transactions (e.g., `ProductCD='C'`) where billing `addr1` is missing.
+* **Zero Training–Serving Feature Skew (v4 `61`-Feature Engine):** Both batch training (`src/features.py`) and live API inference (`api/main.py` + `api/db.py`) share the exact same feature logic—covering 14 payment/card/device attributes, 10 real-time gateway AVS/distance fields (`dist1`, `M1`–`M9`), and 37 backward-looking velocity & behavioral signals:
+  * **Primary `card1_card2_addr1` & fallback `card1_card2` velocity:** `5m / 1h / 6h / 24h` counts, spend sums, velocity acceleration, Welford spend `z-score`, `amt_to_card_mean`, `amt_cents`, `log_amt`, `card_id_tenure_hours`, distinct devices/products/emails, and new-entity flags.
+  * **Missing-`addr1` fallback (`card1_card2`):** Recovers velocity and tenure tracking for digital/international transactions (e.g., `ProductCD='C'`) where billing `addr1` is missing.
   * **Localized Cross-Entity Fraud-Ring Velocity:** 24h transaction counts and distinct cards seen per `device@addr1` and `email@addr1` without pooling unrelated global users.
+  * **Real-Time Gateway Signals (`dist1`, `M1`–`M9`):** Standard per-transaction gateway AVS/name/address match flags and distance signals served identically in `/predict` and training.
   * Missing card/address and missing device keys are isolated so `None`/`NaN` values never pool unrelated entities or inflate device counts.
 * **Safe Native Model Artifacts:** Model weights are exported in LightGBM's native text format (`models/app_lgb.txt`) alongside plain JSON metadata (`models/app_artifacts.json`) and `models/ablation_report.md`, eliminating fragile `joblib` pickles.
-* **Leak-Free Chronological Validation & Progressive Ablation:** Transactions are sorted strictly by `TransactionDT` and split into **70% Train** (`413,378`), **7.5% Val-Cal** (`44,290`), **7.5% Val-Eval** (`44,291`), and **15% Test** (`88,581`). `src/train.py` benchmarks 4 deployable stages (`Logistic Regression Raw` → `LightGBM Raw` → `LightGBM v2 Velocity` → `LightGBM v3 Cross-Entity & Behavioral`) plus an optional offline Vesta ceiling reference, compares calibration (`none` / `platt` / `isotonic`), and benchmarks single-row SHAP inference latency.
+* **Leak-Free Chronological Validation & Progressive 6-Stage Ablation:** Transactions are sorted strictly by `TransactionDT` and split into **70% Train** (`413,378`), **7.5% Val-Cal** (`44,290`), **7.5% Val-Eval** (`44,291`), and **15% Test** (`88,581`). `src/train.py` benchmarks 5 deployable stages (`Logistic Regression Raw` → `LightGBM Raw` → `LightGBM v2 Velocity` → `LightGBM v3 Cross-Entity & Tenure` → `LightGBM v4 +Gateway`) plus Stage 5 (`Offline Vesta Reference`, batch-only ceiling), compares calibration (`none` / `platt` / `isotonic`), and benchmarks single-row SHAP inference latency.
 * **Unified Single-Service Console:** FastAPI serves both the REST API and the clean light-mode HTML/CSS/JS console (`frontend/`) on a single port, backed by SQLite in **WAL mode** initialized via FastAPI's `lifespan` hook.
 * **Security, Validation & CI:** Strict Pydantic input bounds enforce `422` validation on malformed payloads; analyst routes (`/history`, `/transactions/{id}`, `/review`, `/summary`, `/auth/events`) require HMAC-SHA256 signed Bearer tokens (`pbkdf2_sha256` salted password hashes); rate limiting protects `/predict` and `/auth/login`; `ruff` linting and automated `pytest` tests (`17` tests including synthetic end-to-end training verification) run on every push via GitHub Actions.
 
@@ -22,7 +23,7 @@ An end-to-end machine learning fraud detection platform built on the Kaggle **IE
 
 ## Model, Calibration & Cost-Policy Results
 
-*(Baseline metrics below correspond to the committed 23-feature `models/app_artifacts.json`; running `python -m src.train` with Kaggle's `data/train_transaction.csv` and `data/train_identity.csv` upgrades the model to all 55 v3 features and writes `models/ablation_report.md`.)*
+*(Baseline metrics below correspond to the committed 23-feature `models/app_artifacts.json`; running `python -m src.train` with Kaggle's `data/train_transaction.csv` and `data/train_identity.csv` upgrades the model to all 61 v4 features and writes `models/ablation_report.md`.)*
 
 ### 1. Feature & Hyperparameter Validation (3-Fold Expanding CV on Train)
 Treating card and billing address IDs (`card1`, `card2`, `card3`, `card5`, `addr1`, `addr2`) as regularized categories (`cfg2_strong_cat_reg`, `822` trees) achieved **`0.28235`** 3-fold expanding CV PR-AUC strictly inside the training split.
@@ -94,14 +95,14 @@ fraud-detection-system/
 │   ├── app_lgb.txt            # Native LightGBM booster artifact
 │   └── app_artifacts.json     # Feature schema, categorical levels, calibrator, metrics & ablation data
 ├── src/
-│   ├── features.py            # Shared batch & single-event feature engineering (55 v3 features)
+│   ├── features.py            # Shared batch & single-event feature engineering (61 v4 features)
 │   ├── calibration.py         # Uncalibrated/Platt/Isotonic comparison + Brier/ECE diagnostics
 │   ├── decision.py            # Expected-cost math, V_friction budget search & policy evaluation
 │   ├── predict.py             # Cached policy + LightGBM + SHAP TreeExplainer scoring engine
-│   ├── train.py               # Progressive 4-5 stage ablation, calibration & constrained policy pipeline
+│   ├── train.py               # Progressive 6-stage ablation, calibration & constrained policy pipeline
 │   └── seed_demo.py           # Optional demo history generator for local SQLite testing
 └── tests/
-    ├── test_features.py       # Leakage, missing-key isolation & 55-feature batch/single parity tests
+    ├── test_features.py       # Leakage, missing-key isolation & 61-feature batch/single parity tests
     ├── test_decision.py       # Cost arithmetic, V_friction constraint, policy & calibration tests
     ├── test_api.py            # Validation, auth, rate limits, cross-entity DB & live-history E2E tests
     └── test_training_pipeline.py  # End-to-end synthetic ablation & policy selection smoke test

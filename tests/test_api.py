@@ -247,6 +247,7 @@ def test_live_cross_entity_and_missing_addr1_fallback(client: TestClient):
     assert f2["card_tx_count"] == 0
     assert f2["card_id_tx_count"] == 1
     assert f2["card_id_tx_count_1h"] == 1
+    assert f2["card_id_tenure_hours"] == pytest.approx(120.0 / 3600.0)
 
     # 3. Different card using same device + email in region 315 within 24h -> ring signal
     r3 = client.post(
@@ -269,3 +270,28 @@ def test_live_cross_entity_and_missing_addr1_fallback(client: TestClient):
     assert f3["device_addr_distinct_cards_24h"] == 1
     assert f3["email_addr_tx_count_24h"] == 1
     assert f3["email_addr_distinct_cards_24h"] == 1
+
+    # 4. Gateway AVS/match & distance fields accepted cleanly by /predict
+    r4 = client.post(
+        "/predict",
+        json={
+            "TransactionDT": 1_700_100_360,
+            "TransactionAmt": 95.5,
+            "ProductCD": "W",
+            "card1": 13926,
+            "card2": 321,
+            "addr1": 315,
+            "P_emaildomain": "gmail.com",
+            "DeviceType": "desktop",
+            "DeviceInfo": "Windows",
+            "dist1": 14.0,
+            "M1": "T",
+            "M2": "T",
+            "M3": "T",
+            "M4": "M0",
+            "M5": "F",
+            "M6": "T",
+        },
+    )
+    assert r4.status_code == 200
+    assert 0.0 <= r4.json()["risk_score"] <= 1.0

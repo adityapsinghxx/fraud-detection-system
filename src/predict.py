@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,12 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import shap
+
+warnings.filterwarnings(
+    "ignore",
+    message=r".*LightGBM binary classifier with TreeExplainer shap values output has changed.*",
+    category=UserWarning,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
@@ -94,7 +101,13 @@ def predict_transaction(tx: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
     amount = float(enriched.get("TransactionAmt", 0.0))
     routing = decide_transaction(cal_prob, amount, policy)
 
-    shap_row = _extract_shap_row(EXPLAINER.shap_values(X))
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*LightGBM binary classifier with TreeExplainer shap values output has changed.*",
+            category=UserWarning,
+        )
+        shap_row = _extract_shap_row(EXPLAINER.shap_values(X))
     reasons: list[dict[str, Any]] = []
     for idx, feat in enumerate(FEATURES):
         val = float(shap_row[idx])

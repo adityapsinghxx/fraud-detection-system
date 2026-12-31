@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import _login_hits, _predict_hits, app
+from src.features import APP_FEATURES
 from src.predict import predict_transaction
 from src.seed_demo import seed_demo_transactions
 
@@ -61,7 +62,10 @@ def test_public_health_model_info_and_validation_422(client: TestClient):
     mi = client.get("/model-info")
     assert mi.status_code == 200
     mi_body = mi.json()
-    assert mi_body["feature_count"] == 23
+    assert mi_body["feature_count"] == len(APP_FEATURES)
+    assert mi_body["model_version"] == "4.0.0-frozen"
+    assert mi_body["active_policy"] == "amount_aware"
+    assert len(mi_body["ablation_study"]) == 6
     assert 0.0 < mi_body["roc_auc"] <= 1.0
     assert 0.0 < mi_body["pr_auc"] <= 1.0
 

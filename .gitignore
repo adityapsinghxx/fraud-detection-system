@@ -232,3 +232,15 @@ __pycache__/
 *.db-shm
 *.db-wal
 .pytest_cache/
+
+.venv/
+venv/
+data/
+notebooks/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+.env

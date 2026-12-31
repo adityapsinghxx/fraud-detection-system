@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import base64
 import hashlib
 import hmac
@@ -7,132 +5,75 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Optional
+from fastapi import Header, HTTPException
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-
-from api.db import get_connection
-
-TOKEN_TTL_SECONDS = int(os.getenv("FRAUD_TOKEN_TTL_SECONDS", str(8 * 3600)))
-_PBKDF2_ITERS = 120_000
-_BEARER_SCHEME = HTTPBearer(auto_error=False)
+TOKEN_TTL_SECONDS = 86400
 
 
-def _get_secret() -> bytes:
-    # Set FRAUD_AUTH_SECRET in production; fallback keeps local dev reloads smooth
-    return os.getenv("FRAUD_AUTH_SECRET", "fraudguard-local-dev-secret-change-me").encode("utf-8")
+def _is_deployed() -> bool:
+    env = os.getenv("ENV", "").strip().lower()
+    deployed = os.getenv("DEPLOYED", "").strip().lower()
+    return env in {"prod", "production"} or deployed in {"1", "true", "yes"}
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+def get_auth_secret() -> str:
+    secret = os.getenv("FRAUD_AUTH_SECRET", "").strip()
+    if _is_deployed() and (not secret or secret == "dev-secret-change-me"):
+        raise RuntimeError("Set FRAUD_AUTH_SECRET when deployed.")
+    return secret or "dev-secret-change-me"
 
 
-def _b64url_decode(text: str) -> bytes:
-    padding = "=" * (-len(text) % 4)
-    return base64.urlsafe_b64decode((text + padding).encode("ascii"))
+def get_admin_credentials() -> tuple[str, str]:
+    user = os.getenv("FRAUD_ADMIN_USER", "").strip()
+    pwd = os.getenv("FRAUD_ADMIN_PASS", "").strip()
+    if _is_deployed() and (not user or not pwd):
+        raise RuntimeError("Set admin credentials.")
+    return (user or "analyst", pwd or "analyst123")
 
 
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERS)
-    return f"pbkdf2_sha256${_PBKDF2_ITERS}${_b64url_encode(salt)}${_b64url_encode(dk)}"
+def hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(16)  # Per-user salt
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 120_000).hex()
+    return f"{salt}${digest}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    try:
-        scheme, iters_str, salt_b64, hash_b64 = stored_hash.split("$", 3)
-        if scheme != "pbkdf2_sha256":
-            return False
-        salt = _b64url_decode(salt_b64)
-        expected = _b64url_decode(hash_b64)
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iters_str))
-        return hmac.compare_digest(actual, expected)
-    except Exception:
+    if "$" not in stored_hash:
         return False
+    salt, expected = stored_hash.split("$", 1)
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 120_000).hex()
+    return hmac.compare_digest(actual, expected)
 
 
-def ensure_default_analyst(db_path: Optional[Path] = None) -> None:
-    """Create the default analyst account if it does not already exist."""
-    username = os.getenv("FRAUD_ADMIN_USER", "analyst").strip()
-    password = os.getenv("FRAUD_ADMIN_PASS", "analyst123")
-    now = datetime.now(timezone.utc).isoformat()
-
-    with get_connection(db_path) as conn:
-        existing = conn.execute(
-            "SELECT id FROM users WHERE username = ?",
-            (username,),
-        ).fetchone()
-        if existing is None:
-            conn.execute(
-                """
-                INSERT INTO users (username, password_hash, role, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (username, hash_password(password), "analyst", now),
-            )
-            conn.commit()
+def create_access_token(username: str) -> str:
+    payload = {"sub": username, "exp": int(time.time()) + TOKEN_TTL_SECONDS}
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    sig = hmac.new(get_auth_secret().encode(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
 
 
-def authenticate_user(
-    username: str,
-    password: str,
-    db_path: Optional[Path] = None,
-) -> Optional[dict[str, Any]]:
-    with get_connection(db_path) as conn:
-        row = conn.execute(
-            "SELECT id, username, password_hash, role FROM users WHERE username = ?",
-            (username.strip(),),
-        ).fetchone()
-    if row is None or not verify_password(password, row["password_hash"]):
-        return None
-    return {"id": row["id"], "username": row["username"], "role": row["role"]}
-
-
-def create_access_token(username: str, role: str = "analyst", ttl: int = TOKEN_TTL_SECONDS) -> str:
-    payload = {
-        "sub": username,
-        "role": role,
-        "exp": int(time.time()) + int(ttl),
-    }
-    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    sig = hmac.new(_get_secret(), payload_b64.encode("ascii"), hashlib.sha256).digest()
-    return f"{payload_b64}.{_b64url_encode(sig)}"
-
-
-def decode_access_token(token: str) -> Optional[dict[str, Any]]:
+def decode_access_token(token: str) -> str:
+    if "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid token.")
+    body, sig = token.rsplit(".", 1)
+    expected = hmac.new(get_auth_secret().encode(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=401, detail="Invalid signature.")
+    padded = body + "=" * (-len(body) % 4)
     try:
-        payload_b64, sig_b64 = token.split(".", 1)
-        expected_sig = hmac.new(_get_secret(), payload_b64.encode("ascii"), hashlib.sha256).digest()
-        provided_sig = _b64url_decode(sig_b64)
-        if not hmac.compare_digest(expected_sig, provided_sig):
-            return None
-        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-        if int(payload.get("exp", 0)) < int(time.time()):
-            return None
-        if not payload.get("sub"):
-            return None
-        return {"username": str(payload["sub"]), "role": str(payload.get("role", "analyst"))}
-    except Exception:
-        return None
+        payload = json.loads(base64.urlsafe_b64decode(padded).decode())
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Malformed token.") from exc
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Token expired.")
+    sub = payload.get("sub")
+    if not sub:
+        raise HTTPException(status_code=401, detail="Missing subject.")
+    return str(sub)
 
 
-def require_analyst(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_BEARER_SCHEME),
-) -> dict[str, Any]:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Analyst login required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    user = decode_access_token(credentials.credentials)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
+def require_analyst(authorization: str | None = Header(default=None)) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Auth required.")
+    token = authorization.removeprefix("Bearer ").strip()
+    return decode_access_token(token)

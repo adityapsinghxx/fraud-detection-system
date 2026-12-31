@@ -1,234 +1,286 @@
 from __future__ import annotations
 
+import sys
 import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
-
-from api.auth import (
-    authenticate_user,
-    create_access_token,
-    ensure_default_analyst,
-    require_analyst,
-)
-from api.db import (
-    fetch_history,
-    fetch_past_card_transactions,
-    fetch_review_queue,
-    fetch_summary_stats,
-    fetch_transaction_by_id,
-    init_db,
-    insert_transaction,
-    update_review_decision,
-)
-from src.features import make_card_group
-from src.predict import (
-    CALIBRATOR,
-    COST_POLICY,
-    MODEL_VERSION,
-    predict_from_raw_transaction,
-)
+from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from api.auth import (  # noqa: E402
+    create_access_token,
+    get_admin_credentials,
+    get_auth_secret,
+    hash_password,
+    require_analyst,
+    verify_password,
+)
+from api.db import (  # noqa: E402
+    compute_live_history_features,
+    get_connection,
+    get_transaction,
+    init_db,
+    insert_transaction_log,
+    list_history,
+    list_login_events,
+    list_review_queue,
+    record_login_event,
+    update_review_status,
+)
+from src.predict import predict_transaction  # noqa: E402
+
 FRONTEND_DIR = BASE_DIR / "frontend"
+RATE_LIMIT_REQUESTS = int(sys.modules["os"].getenv("PREDICT_RATE_LIMIT", "30")) if "os" in sys.modules else 30
+RATE_LIMIT_WINDOW_S = 60
+_rate_hits: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def enforce_predict_rate_limit(request: Request) -> None:
+    ip = _client_ip(request)
+    now = time.monotonic()
+    hits = _rate_hits[ip]
+    while hits and (now - hits[0]) > RATE_LIMIT_WINDOW_S:
+        hits.popleft()
+    if len(hits) >= RATE_LIMIT_REQUESTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded.",
+            headers={"Retry-After": str(RATE_LIMIT_WINDOW_S)},
+        )
+    hits.append(now)
+
+
+def _seed_admin_user() -> None:
+    username, password = get_admin_credentials()
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with get_connection() as conn:
+        exists = conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, 'analyst', ?)",
+                (username, hash_password(password), now),
+            )
+            conn.commit()
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(_: FastAPI):
+    get_auth_secret()  # Fail fast if deployed
     init_db()
-    ensure_default_analyst()
+    _seed_admin_user()
     yield
 
 
-app = FastAPI(
-    title="Real-Time Card Fraud Detection API",
-    version=MODEL_VERSION,
-    lifespan=lifespan,
+app = FastAPI(title="FraudGuard API", version="2.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
-
 if FRONTEND_DIR.exists():
-    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
 class LoginInput(BaseModel):
-    username: str = Field(..., min_length=1, max_length=64)
-    password: str = Field(..., min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
 
 
-class CheckoutTransactionInput(BaseModel):
-    TransactionAmt: float = Field(250.0, gt=0.0, le=1_000_000.0)
-    TransactionDT: Optional[float] = Field(
-        default=None,
-        ge=0.0,
-        description="Unix timestamp in seconds; defaults to current UTC time if omitted.",
-    )
+class TransactionInput(BaseModel):
+    TransactionDT: Optional[float] = None
+    TransactionAmt: float = Field(gt=0, le=1_000_000)
     ProductCD: Optional[Literal["W", "H", "C", "S", "R"]] = "W"
-    card1: Optional[float] = Field(13926.0, ge=0.0, le=100_000.0)
-    card2: Optional[float] = Field(321.0, ge=0.0, le=10_000.0)
-    card3: Optional[float] = Field(150.0, ge=0.0, le=10_000.0)
-    card4: Optional[str] = Field("visa", max_length=32)
-    card5: Optional[float] = Field(226.0, ge=0.0, le=10_000.0)
-    card6: Optional[str] = Field("credit", max_length=32)
-    addr1: Optional[float] = Field(315.0, ge=0.0, le=10_000.0)
-    addr2: Optional[float] = Field(87.0, ge=0.0, le=10_000.0)
-    P_emaildomain: Optional[str] = Field("gmail.com", max_length=128)
-    R_emaildomain: Optional[str] = Field(None, max_length=128)
-    DeviceType: Optional[str] = Field("desktop", max_length=32)
-    DeviceInfo: Optional[str] = Field("Windows", max_length=128)
-
-    @field_validator(
-        "card4",
-        "card6",
-        "P_emaildomain",
-        "R_emaildomain",
-        "DeviceType",
-        "DeviceInfo",
-        mode="before",
-    )
-    @classmethod
-    def _clean_optional_str(cls, val: object) -> object:
-        if val is None:
-            return None
-        if isinstance(val, str):
-            stripped = val.strip()
-            return stripped if stripped else None
-        return val
+    card1: Optional[float] = 13926.0
+    card2: Optional[float] = 321.0
+    card3: Optional[float] = 150.0
+    card4: Optional[str] = "visa"
+    card5: Optional[float] = 226.0
+    card6: Optional[str] = "credit"
+    addr1: Optional[float] = 315.0
+    addr2: Optional[float] = 87.0
+    P_emaildomain: Optional[str] = "gmail.com"
+    R_emaildomain: Optional[str] = None
+    DeviceType: Optional[str] = "desktop"
+    DeviceInfo: Optional[str] = "Windows"
 
 
 class ReviewUpdateInput(BaseModel):
-    review_status: Literal["approved", "confirmed_fraud", "pending"]
+    review_status: Literal["pending", "approved", "confirmed_fraud"]
     review_notes: Optional[str] = Field(default=None, max_length=500)
 
 
-@app.get("/", include_in_schema=False)
-def root():
-    index_file = FRONTEND_DIR / "index.html"
-    if index_file.exists():
-        return FileResponse(index_file)
-    return {
-        "service": "Real-Time Card Fraud Detection API",
-        "version": MODEL_VERSION,
-        "docs": "/docs",
-        "health": "/health",
-    }
+@app.get("/")
+def serve_index():
+    index_path = FRONTEND_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
+    return {"status": "ok", "docs": "/docs"}
 
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "model_version": MODEL_VERSION,
-        "calibrator_method": CALIBRATOR.get("method", "none"),
-        "policy_mode": COST_POLICY.get("active_policy", "global_thresholds"),
-        "baseline_thresholds": COST_POLICY.get("baseline_thresholds", {}),
-    }
+    return {"status": "ok", "version": "2.0.0"}
 
 
 @app.post("/auth/login")
-def login(creds: LoginInput):
-    user = authenticate_user(creds.username, creds.password)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password.",
-        )
-    token = create_access_token(user["username"], user["role"])
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "username": user["username"],
-        "role": user["role"],
-    }
+def login(creds: LoginInput, request: Request):
+    ip = _client_ip(request)
+    ua = request.headers.get("user-agent", "")[:256]
+    username = creds.username.strip()
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT username, password_hash, role FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()
+
+    if not row or not verify_password(creds.password, row["password_hash"]):
+        record_login_event(username=username, success=False, client_ip=ip, user_agent=ua)
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+
+    record_login_event(username=username, success=True, client_ip=ip, user_agent=ua)
+    token = create_access_token(username)
+    return {"access_token": token, "token_type": "bearer", "username": username, "role": row["role"]}
 
 
 @app.get("/auth/me")
-def auth_me(analyst: dict = Depends(require_analyst)):
-    return analyst
+def auth_me(analyst: str = Depends(require_analyst)):
+    return {"username": analyst, "role": "analyst"}
 
 
-@app.post("/predict")
-def predict(tx: CheckoutTransactionInput):
-    raw_tx = tx.model_dump()
-    if raw_tx["TransactionDT"] is None:
-        raw_tx["TransactionDT"] = float(int(time.time()))
+@app.get("/auth/events")
+def auth_events(limit: int = Query(default=50, ge=1, le=500), _: str = Depends(require_analyst)):
+    items = list_login_events(limit=limit)
+    return {"count": len(items), "items": items}
 
-    card_group = make_card_group(raw_tx.get("card1"), raw_tx.get("card2"), raw_tx.get("addr1"))
-    past_txs = fetch_past_card_transactions(card_group, raw_tx["TransactionDT"])
 
-    result = predict_from_raw_transaction(raw_tx, past_txs)
-    log_id, review_status = insert_transaction(raw_tx, result)
+@app.post("/predict", dependencies=[Depends(enforce_predict_rate_limit)])
+def predict(tx: TransactionInput):
+    payload = tx.model_dump()
+    event_ts = float(payload["TransactionDT"]) if payload.get("TransactionDT") is not None else time.time()
+    payload["TransactionDT"] = event_ts
 
+    card_group, matches_used, hist_feats = compute_live_history_features(payload, event_ts)
+    hour = int(time.gmtime(event_ts).tm_hour)
+    dow = int(time.gmtime(event_ts).tm_wday)
+    is_round = int(float(payload["TransactionAmt"]).is_integer())
+
+    model_input: dict[str, Any] = {
+        **payload,
+        "tx_hour": hour,
+        "tx_dayofweek": dow,
+        "is_round_amt": is_round,
+        **hist_feats,
+    }
+    result = predict_transaction(model_input)
+    log_id = insert_transaction_log(
+        event_ts=event_ts,
+        card_group=card_group,
+        payload=payload,
+        computed_features={"is_round_amt": is_round, **hist_feats},
+        result=result,
+    )
     return {
         "log_id": log_id,
-        "review_status": review_status,
-        "tx_timestamp": raw_tx["TransactionDT"],
-        "history_matches_used": len(past_txs),
+        "card_group": card_group,
+        "history_matches_used": matches_used,
+        "computed_features": {"is_round_amt": is_round, **hist_feats},
         **result,
     }
 
 
 @app.get("/history")
 def history(
-    limit: int = Query(default=20, ge=1, le=500),
-    decision: Optional[Literal["Approve", "Verify", "Block"]] = None,
-    card_group: Optional[str] = Query(default=None, max_length=64),
-    _analyst: dict = Depends(require_analyst),
+    limit: int = Query(default=25, ge=1, le=500),
+    decision: Optional[str] = None,
+    card_group: Optional[str] = None,
+    _: str = Depends(require_analyst),
 ):
-    items = fetch_history(limit=limit, decision=decision, card_group=card_group)
+    items = list_history(limit=limit, decision=decision, card_group=card_group)
     return {"count": len(items), "items": items}
 
 
 @app.get("/transactions/{tx_id}")
-def get_transaction(tx_id: int, _analyst: dict = Depends(require_analyst)):
-    record = fetch_transaction_by_id(tx_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail=f"Transaction {tx_id} not found.")
-    return record
+def transaction_detail(tx_id: int, _: str = Depends(require_analyst)):
+    item = get_transaction(tx_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+    return item
 
 
 @app.get("/review")
-def get_review_queue(
+def review_queue(
     status: Literal["pending", "approved", "confirmed_fraud", "all"] = "pending",
     sort_by: Literal["exposure", "risk", "recent"] = "exposure",
     limit: int = Query(default=50, ge=1, le=500),
-    _analyst: dict = Depends(require_analyst),
+    _: str = Depends(require_analyst),
 ):
-    items = fetch_review_queue(status=status, sort_by=sort_by, limit=limit)
-    return {"count": len(items), "status_filter": status, "sort_by": sort_by, "items": items}
+    items = list_review_queue(status=status, sort_by=sort_by, limit=limit)
+    return {"count": len(items), "items": items}
 
 
 @app.post("/review/{tx_id}")
-def review_transaction(
+def review_update(
     tx_id: int,
-    update: ReviewUpdateInput,
-    analyst: dict = Depends(require_analyst),
+    body: ReviewUpdateInput,
+    analyst: str = Depends(require_analyst),
 ):
-    updated = update_review_decision(
+    updated = update_review_status(
         tx_id=tx_id,
-        review_status=update.review_status,
-        reviewed_by=analyst["username"],
-        review_notes=update.review_notes.strip() if update.review_notes else None,
+        review_status=body.review_status,
+        reviewed_by=analyst,
+        review_notes=body.review_notes,
     )
-    if updated is None:
-        raise HTTPException(status_code=404, detail=f"Transaction {tx_id} not found.")
+    if not updated:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
     return updated
 
 
 @app.get("/summary")
-def summary(_analyst: dict = Depends(require_analyst)):
-    stats = fetch_summary_stats()
+def summary(_: str = Depends(require_analyst)):
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT transaction_amt, risk_score, expected_dollar_exposure, decision, review_status FROM transactions"
+        ).fetchall()
+
+    total = len(rows)
+    counts = {"Approve": 0, "Verify": 0, "Block": 0}
+    reviews = {"pending": 0, "approved": 0, "confirmed_fraud": 0}
+    volume = exposure = risk_sum = 0.0
+
+    for r in rows:
+        amt = float(r["transaction_amt"])
+        volume += amt
+        exposure += float(r["expected_dollar_exposure"])
+        risk_sum += float(r["risk_score"])
+        if r["decision"] in counts:
+            counts[r["decision"]] += 1
+        if r["review_status"] in reviews:
+            reviews[r["review_status"]] += 1
+
     return {
-        **stats,
-        "model_version": MODEL_VERSION,
-        "calibrator_method": CALIBRATOR.get("method", "none"),
-        "policy_mode": COST_POLICY.get("active_policy", "global_thresholds"),
-        "cost_assumptions": {
-            k: COST_POLICY[k] for k in ("F", "s", "d", "m", "K") if k in COST_POLICY
-        },
-        "baseline_thresholds": COST_POLICY.get("baseline_thresholds", {}),
+        "total_transactions": total,
+        "total_volume_usd": round(volume, 2),
+        "total_expected_exposure_usd": round(exposure, 2),
+        "avg_risk_score": round(risk_sum / total, 4) if total else 0.0,
+        "decision_counts": counts,
+        "review_counts": reviews,
     }

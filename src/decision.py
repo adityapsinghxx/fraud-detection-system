@@ -6,76 +6,88 @@ from typing import Any
 
 import numpy as np
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_POLICY_PATH = BASE_DIR / "config" / "cost_policy.json"
+DEFAULT_COST_POLICY: dict[str, Any] = {
+    "F": 0.50,
+    "s": 0.15,
+    "d": 0.10,
+    "m": 0.20,
+    "K": 20.0,
+    "active_policy": "amount_aware",
+    "baseline_thresholds": {"t_verify": 0.03, "t_block": 0.55},
+}
 
-ACTIONS = ("Approve", "Verify", "Block")
 
-
-def load_cost_policy(path: str | Path = DEFAULT_POLICY_PATH) -> dict[str, Any]:
-    """Load cost assumptions and active decision policy from JSON."""
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+def load_cost_policy(path: str | Path | None = None) -> dict[str, Any]:
+    policy = json.loads(json.dumps(DEFAULT_COST_POLICY))
+    if path is None:
+        return policy
+    p = Path(path)
+    if not p.exists():
+        return policy
+    with p.open("r", encoding="utf-8") as f:
+        loaded = json.load(f)
+    policy.update({k: v for k, v in loaded.items() if k != "baseline_thresholds"})
+    if isinstance(loaded.get("baseline_thresholds"), dict):
+        policy["baseline_thresholds"].update(loaded["baseline_thresholds"])
+    return policy
 
 
 def compute_expected_costs(prob: float, amount: float, policy: dict[str, Any]) -> dict[str, float]:
-    """
-    Compute expected dollar cost of Approve, Verify, and Block for calibrated probability `prob`
-    and transaction amount `amount`.
-    """
     p = float(np.clip(prob, 0.0, 1.0))
-    a = float(amount)
-    F = float(policy["F"])
-    s = float(policy["s"])
-    d = float(policy["d"])
-    m = float(policy["m"])
-    K = float(policy["K"])
+    amt = max(0.0, float(amount))
+    f_fee = float(policy.get("F", 0.50))
+    s_slip = float(policy.get("s", 0.15))
+    d_drop = float(policy.get("d", 0.10))
+    m_margin = float(policy.get("m", 0.20))
+    k_annoy = float(policy.get("K", 20.0))
 
+    approve_cost = p * amt
+    verify_cost = f_fee + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
+    block_cost = (1.0 - p) * (m_margin * amt + k_annoy)
     return {
-        "Approve": p * a,
-        "Verify": F + p * s * a + (1.0 - p) * d * m * a,
-        "Block": (1.0 - p) * (m * a + K),
+        "Approve": round(approve_cost, 6),
+        "Verify": round(verify_cost, 6),
+        "Block": round(block_cost, 6),
     }
 
 
 def decide_transaction(prob: float, amount: float, policy: dict[str, Any]) -> dict[str, Any]:
-    """Return decision, policy mode, plain-English reason, and expected-cost breakdown."""
     p = float(np.clip(prob, 0.0, 1.0))
-    a = float(amount)
-    costs = compute_expected_costs(p, a, policy)
-    rounded_costs = {k: round(v, 2) for k, v in costs.items()}
-    mode = policy.get("active_policy", "amount_aware")
+    amt = max(0.0, float(amount))
+    mode = str(policy.get("active_policy", "amount_aware"))
+    costs = compute_expected_costs(p, amt, policy)
+    exposure = p * amt
 
     if mode == "global_thresholds":
-        thresholds = policy.get("baseline_thresholds") or {}
-        t_verify = thresholds.get("t_verify")
-        t_block = thresholds.get("t_block")
-        if t_verify is None or t_block is None:
-            raise ValueError("baseline_thresholds (t_verify, t_block) must be set for global_thresholds mode.")
-        t_verify = float(t_verify)
-        t_block = float(t_block)
-
+        bt = policy.get("baseline_thresholds") or {}
+        t_verify = float(bt.get("t_verify") if bt.get("t_verify") is not None else 0.03)
+        t_block = float(bt.get("t_block") if bt.get("t_block") is not None else 0.55)
         if p >= t_block:
             decision = "Block"
-            reason = f"Block: risk score ({p:.1%}) meets or exceeds the {t_block:.1%} Block cutoff."
         elif p >= t_verify:
             decision = "Verify"
-            reason = f"Verify: risk score ({p:.1%}) falls between the {t_verify:.1%} Verify and {t_block:.1%} Block cutoffs."
         else:
             decision = "Approve"
-            reason = f"Approve: risk score ({p:.1%}) is below the {t_verify:.1%} Verify cutoff."
+        reason = f"Global cutoff ({decision.lower()} at p={p:.2%}, t_verify={t_verify:.2%}, t_block={t_block:.2%})."
     else:
-        mode = "amount_aware"
-        # Tie-breaking order prefers lower customer friction: Approve < Verify < Block
-        decision = min(ACTIONS, key=lambda act: (costs[act], ACTIONS.index(act)))
-        reason = f"{decision}: cheapest option for a ${a:,.2f} payment at {p:.1%} risk."
+        decision = min(("Approve", "Verify", "Block"), key=lambda k: costs[k])  # Lowest expected cost
+        reason = (
+            f"Lowest expected cost is {decision} (${costs[decision]:.2f}) "
+            f"with exposure ${exposure:.2f}."
+        )
 
     return {
         "decision": decision,
         "policy_mode": mode,
+        "expected_dollar_exposure": round(exposure, 4),
+        "expected_costs": costs,
         "decision_reason": reason,
-        "expected_costs": rounded_costs,
     }
+
+
+def predict_decisions_global(probs: np.ndarray, t_verify: float, t_block: float) -> np.ndarray:
+    p = np.asarray(probs, dtype=np.float64)
+    return np.where(p >= t_block, "Block", np.where(p >= t_verify, "Verify", "Approve"))
 
 
 def predict_decisions_amount_aware(
@@ -83,63 +95,22 @@ def predict_decisions_amount_aware(
     amounts: np.ndarray,
     policy: dict[str, Any],
 ) -> np.ndarray:
-    """Vectorized amount-aware expected-cost decision rule."""
     p = np.clip(np.asarray(probs, dtype=np.float64), 0.0, 1.0)
-    a = np.asarray(amounts, dtype=np.float64)
-    F = float(policy["F"])
-    s = float(policy["s"])
-    d = float(policy["d"])
-    m = float(policy["m"])
-    K = float(policy["K"])
+    amt = np.maximum(0.0, np.asarray(amounts, dtype=np.float64))
+    f_fee = float(policy.get("F", 0.50))
+    s_slip = float(policy.get("s", 0.15))
+    d_drop = float(policy.get("d", 0.10))
+    m_margin = float(policy.get("m", 0.20))
+    k_annoy = float(policy.get("K", 20.0))
 
-    cost_approve = p * a
-    cost_verify = F + p * s * a + (1.0 - p) * d * m * a
-    cost_block = (1.0 - p) * (m * a + K)
+    c_app = p * amt
+    c_ver = f_fee + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
+    c_blk = (1.0 - p) * (m_margin * amt + k_annoy)
 
-    # np.argmin picks the earliest index on exact ties: 0=Approve, 1=Verify, 2=Block
-    stacked = np.vstack([cost_approve, cost_verify, cost_block])
-    idx = np.argmin(stacked, axis=0)
-    return np.array(ACTIONS, dtype=object)[idx]
-
-
-def predict_decisions_global(
-    probs: np.ndarray,
-    t_verify: float,
-    t_block: float,
-) -> np.ndarray:
-    """Vectorized global probability threshold baseline."""
-    p = np.asarray(probs, dtype=np.float64)
-    decisions = np.full(len(p), "Approve", dtype=object)
-    decisions[p >= float(t_verify)] = "Verify"
-    decisions[p >= float(t_block)] = "Block"
-    return decisions
-
-
-def compute_realized_costs(
-    decisions: np.ndarray,
-    y_true: np.ndarray,
-    amounts: np.ndarray,
-    policy: dict[str, Any],
-) -> np.ndarray:
-    """Compute exact per-transaction realized dollar cost on labeled data."""
-    dec = np.asarray(decisions, dtype=object)
-    y = np.asarray(y_true, dtype=np.float64)
-    a = np.asarray(amounts, dtype=np.float64)
-    F = float(policy["F"])
-    s = float(policy["s"])
-    d = float(policy["d"])
-    m = float(policy["m"])
-    K = float(policy["K"])
-
-    cost_approve = y * a
-    cost_verify = F + y * s * a + (1.0 - y) * d * m * a
-    cost_block = (1.0 - y) * (m * a + K)
-
-    return np.where(
-        dec == "Approve",
-        cost_approve,
-        np.where(dec == "Verify", cost_verify, cost_block),
-    )
+    stack = np.vstack([c_app, c_ver, c_blk])
+    idx = np.argmin(stack, axis=0)
+    labels = np.array(["Approve", "Verify", "Block"], dtype=object)
+    return labels[idx]
 
 
 def evaluate_policy(
@@ -147,47 +118,44 @@ def evaluate_policy(
     y_true: np.ndarray,
     amounts: np.ndarray,
     policy: dict[str, Any],
-) -> dict[str, float | int]:
-    """Compute financial and operational metrics for a set of decisions on labeled data."""
+) -> dict[str, float]:
     dec = np.asarray(decisions, dtype=object)
     y = np.asarray(y_true, dtype=np.int64)
-    a = np.asarray(amounts, dtype=np.float64)
-    s = float(policy["s"])
+    amt = np.maximum(0.0, np.asarray(amounts, dtype=np.float64))
 
-    realized = compute_realized_costs(dec, y, a, policy)
-    total_cost = float(realized.sum())
+    f_fee = float(policy.get("F", 0.50))
+    s_slip = float(policy.get("s", 0.15))
+    d_drop = float(policy.get("d", 0.10))
+    m_margin = float(policy.get("m", 0.20))
+    k_annoy = float(policy.get("K", 20.0))
 
-    total_fraud_dollars = float(a[y == 1].sum())
-    approve_all_cost = total_fraud_dollars
-    net_savings = approve_all_cost - total_cost
+    costs = np.zeros(len(y), dtype=np.float64)
+    for i in range(len(y)):
+        d = dec[i]
+        fraud = y[i] == 1
+        a = amt[i]
+        if d == "Approve":
+            costs[i] = a if fraud else 0.0
+        elif d == "Verify":
+            costs[i] = f_fee + (s_slip * a if fraud else d_drop * m_margin * a)
+        else:
+            costs[i] = 0.0 if fraud else (m_margin * a + k_annoy)
 
-    # Effective fraud dollars lost = 100% of approved fraud + slip-through share `s` of verified fraud
-    fraud_approved = (y == 1) & (dec == "Approve")
-    fraud_verified = (y == 1) & (dec == "Verify")
-    fraud_dollars_missed = float(a[fraud_approved].sum() + s * a[fraud_verified].sum())
-    dollar_fraud_recall = (
-        1.0 - (fraud_dollars_missed / total_fraud_dollars) if total_fraud_dollars > 0 else 0.0
-    )
+    baseline_loss = float(np.sum(amt[y == 1]))
+    total_cost = float(np.sum(costs))
+    genuine_blocked = int(np.sum((dec == "Block") & (y == 0)))
+    fraud_approved = int(np.sum((dec == "Approve") & (y == 1)))
+    fraud_total = int(np.sum(y == 1))
+    fraud_caught_amt = float(np.sum(amt[(dec != "Approve") & (y == 1)]))
 
-    genuine_mask = y == 0
-    genuine_total = int(genuine_mask.sum())
-    genuine_blocked = int((genuine_mask & (dec == "Block")).sum())
-    genuine_verified = int((genuine_mask & (dec == "Verify")).sum())
-
-    n = len(dec)
     return {
         "total_realized_cost": round(total_cost, 2),
-        "approve_all_cost": round(approve_all_cost, 2),
-        "net_savings": round(net_savings, 2),
-        "fraud_dollars_missed": round(fraud_dollars_missed, 2),
-        "dollar_fraud_recall_pct": round(dollar_fraud_recall * 100.0, 2),
+        "net_savings": round(baseline_loss - total_cost, 2),
+        "flagged_rate_pct": round(float(np.mean(dec != "Approve")) * 100.0, 2),
         "genuine_blocked_count": genuine_blocked,
-        "genuine_blocked_pct": round((genuine_blocked / genuine_total) * 100.0, 3) if genuine_total else 0.0,
-        "genuine_verified_count": genuine_verified,
-        "genuine_verified_pct": round((genuine_verified / genuine_total) * 100.0, 3) if genuine_total else 0.0,
-        "approve_rate_pct": round(float((dec == "Approve").mean()) * 100.0, 2) if n else 0.0,
-        "verify_rate_pct": round(float((dec == "Verify").mean()) * 100.0, 2) if n else 0.0,
-        "block_rate_pct": round(float((dec == "Block").mean()) * 100.0, 2) if n else 0.0,
+        "missed_fraud_count": fraud_approved,
+        "dollar_recall_pct": round((fraud_caught_amt / baseline_loss) * 100.0, 2) if baseline_loss > 0 else 0.0,
+        "fraud_recall_pct": round(((fraud_total - fraud_approved) / fraud_total) * 100.0, 2) if fraud_total > 0 else 0.0,
     }
 
 
@@ -196,54 +164,31 @@ def fit_global_cost_thresholds(
     y_true: np.ndarray,
     amounts: np.ndarray,
     policy: dict[str, Any],
-    n_grid: int = 120,
+    max_flagged_rate: float = 0.12,
 ) -> tuple[float, float, float]:
-    """
-    Find global (t_verify, t_block) thresholds minimizing total realized cost on calibration data.
-    Uses prefix sums on sorted probabilities so a dense grid search runs in milliseconds.
-    """
     p = np.asarray(probs, dtype=np.float64)
-    y = np.asarray(y_true, dtype=np.float64)
-    a = np.asarray(amounts, dtype=np.float64)
-    F = float(policy["F"])
-    s = float(policy["s"])
-    d = float(policy["d"])
-    m = float(policy["m"])
-    K = float(policy["K"])
-
-    order = np.argsort(p, kind="mergesort")
-    p_sorted = p[order]
-    y_sorted = y[order]
-    a_sorted = a[order]
-
-    c_approve = y_sorted * a_sorted
-    c_verify = F + y_sorted * s * a_sorted + (1.0 - y_sorted) * d * m * a_sorted
-    c_block = (1.0 - y_sorted) * (m * a_sorted + K)
-
-    pref_a = np.concatenate([[0.0], np.cumsum(c_approve)])
-    pref_v = np.concatenate([[0.0], np.cumsum(c_verify)])
-    pref_b = np.concatenate([[0.0], np.cumsum(c_block)])
-    total_b = pref_b[-1]
-
-    # Combine uniform and quantile grids so both low- and high-risk tails are finely covered
-    quantiles = np.quantile(p_sorted, np.linspace(0.01, 0.999, n_grid))
-    uniform = np.linspace(0.005, 0.98, n_grid)
-    candidates = np.unique(np.concatenate([[0.0], quantiles, uniform, [1.01]]))
-    idxs = np.searchsorted(p_sorted, candidates, side="left")
-
+    grid = np.linspace(0.01, 0.95, 39)
     best_cost = float("inf")
-    best_tv = 0.05
-    best_tb = 0.50
+    best_pair = (0.03, 0.55)
 
-    for i_v, idx_v in enumerate(idxs):
-        base_a_minus_v = pref_a[idx_v] - pref_v[idx_v]
-        # Evaluate all t_block >= t_verify at once
-        tail_idxs = idxs[i_v:]
-        costs = base_a_minus_v + pref_v[tail_idxs] + (total_b - pref_b[tail_idxs])
-        j_rel = int(np.argmin(costs))
-        if costs[j_rel] < best_cost:
-            best_cost = float(costs[j_rel])
-            best_tv = float(min(candidates[i_v], 1.0))
-            best_tb = float(min(candidates[i_v + j_rel], 1.0))
+    for tv in grid:
+        if float(np.mean(p >= tv)) > max_flagged_rate:
+            continue  # Enforce <=12% flag cap
+        for tb in grid:
+            if tb <= tv:
+                continue
+            dec = predict_decisions_global(p, float(tv), float(tb))
+            stats = evaluate_policy(dec, y_true, amounts, policy)
+            c = stats["total_realized_cost"]
+            if c < best_cost:
+                best_cost = c
+                best_pair = (float(tv), float(tb))
 
-    return round(best_tv, 6), round(best_tb, 6), round(best_cost, 2)
+    if best_cost == float("inf"):
+        tv = float(np.quantile(p, 1.0 - max_flagged_rate))
+        tb = min(0.95, max(tv + 0.05, float(np.quantile(p, 0.99))))
+        dec = predict_decisions_global(p, tv, tb)
+        best_cost = evaluate_policy(dec, y_true, amounts, policy)["total_realized_cost"]
+        best_pair = (tv, tb)
+
+    return best_pair[0], best_pair[1], round(best_cost, 2)

@@ -85,6 +85,38 @@ const names = {
   time_since_last_tx: "Time since last payment",
   card_distinct_devices: "Devices used",
   is_new_device_for_card: "New device",
+  log_amt: "Log amount",
+  amt_cents: "Decimal cents",
+  is_missing_addr1: "Missing billing region",
+  is_missing_device: "Missing device info",
+  has_r_email: "Has recipient email",
+  email_domain_match: "Same buyer/recipient domain",
+  p_email_tld: "Buyer email TLD",
+  r_email_tld: "Recipient email TLD",
+  device_os_family: "Device OS family",
+  card4_card6: "Network & card type",
+  ProductCD_DeviceType: "Product & device",
+  tx_count_5m: "Payments in last 5m",
+  tx_count_6h: "Payments in last 6h",
+  amt_sum_1h: "Spend in last hour",
+  amt_zscore_card: "Spend z-score vs card",
+  amt_to_24h_sum_ratio: "Amount vs 24h spend",
+  amt_vs_last_ratio: "Amount vs previous payment",
+  velocity_accel: "1h vs 24h burst ratio",
+  card_distinct_products: "Products used on card",
+  is_new_product_for_card: "New product code",
+  card_distinct_emails: "Emails used on card",
+  is_new_email_for_card: "New email for card",
+  card_id_tx_count: "Card ID past payments",
+  card_id_tx_count_1h: "Card ID 1h payments",
+  card_id_tx_count_24h: "Card ID 24h payments",
+  card_id_amt_to_mean: "Card ID amount ratio",
+  card_id_time_since_last_tx: "Card ID seconds since last",
+  card_id_distinct_addrs: "Regions used on card ID",
+  device_addr_tx_count_24h: "Device+region 24h payments",
+  device_addr_distinct_cards_24h: "Cards on device+region (24h)",
+  email_addr_tx_count_24h: "Email+region 24h payments",
+  email_addr_distinct_cards_24h: "Cards on email+region (24h)",
 };
 
 const mainFields = ["TransactionAmt", "ProductCD", "P_emaildomain", "R_emaildomain", "DeviceType", "DeviceInfo"];
@@ -158,10 +190,31 @@ function renderDriversHtml(reasons) {
 }
 
 function renderHistoryKv(feats) {
-  const entries = Object.entries(feats || {});
+  const entries = Object.entries(feats || {}).filter(([, v]) => typeof v !== "string");
   if (!entries.length) return "";
-  return `<details><summary>Card history signals</summary><div class="kv-grid">${entries
-    .map(([k, v]) => `<div class="kv-box"><div class="k">${esc(label(k))}</div><div class="v">${esc(v)}</div></div>`)
+  const priority = [
+    "card_tx_count",
+    "tx_count_5m",
+    "tx_count_1h",
+    "tx_count_24h",
+    "amt_to_card_mean",
+    "amt_zscore_card",
+    "time_since_last_tx",
+    "is_new_device_for_card",
+    "card_id_tx_count_24h",
+    "device_addr_distinct_cards_24h",
+    "email_addr_distinct_cards_24h",
+    "amt_cents",
+  ];
+  const sorted = [
+    ...priority.filter((k) => k in (feats || {})).map((k) => [k, feats[k]]),
+    ...entries.filter(([k]) => !priority.includes(k)),
+  ].slice(0, 12);
+  return `<details><summary>Card &amp; cross-entity signals</summary><div class="kv-grid">${sorted
+    .map(([k, v]) => {
+      const display = typeof v === "number" && !Number.isInteger(v) ? v.toFixed(2) : v;
+      return `<div class="kv-box"><div class="k">${esc(label(k))}</div><div class="v">${esc(display)}</div></div>`;
+    })
     .join("")}</div></details>`;
 }
 
@@ -317,12 +370,45 @@ async function loadDash() {
   const m = await api("/model-info");
   const pct = (v) => (v == null ? "n/a" : `${v}%`);
   const stat = (n, t) => `<div class="card"><div class="big">${esc(n)}</div><div class="muted small">${esc(t)}</div></div>`;
+  const ablationRows = m.ablation_study || [];
+  const policyRows = m.policy_comparison || [];
+  const ablationHtml = ablationRows.length
+    ? `<div class="card" style="margin-bottom:1rem">
+        <h2>Model &amp; feature progression</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Stage</th><th>Features</th><th>Val PR-AUC</th><th>Test PR-AUC</th><th>Test ROC-AUC</th><th>Recall @1% FPR</th></tr></thead>
+          <tbody>${ablationRows
+            .map(
+              (r) =>
+                `<tr><td>${esc(r.model)}${r.deployable ? "" : ' <span class="tag Verify">Offline</span>'}</td><td>${Number(r.features)}</td><td>${Number(r.val_pr_auc).toFixed(4)}</td><td><strong>${Number(r.test_pr_auc).toFixed(4)}</strong></td><td>${Number(r.test_roc_auc).toFixed(4)}</td><td>${Number(r.test_recall_at_1pct_fpr).toFixed(1)}%</td></tr>`
+            )
+            .join("")}</tbody>
+        </table></div>
+      </div>`
+    : "";
+  const policyHtml = policyRows.length
+    ? `<div class="card" style="margin-bottom:1rem">
+        <h2>Cost-policy comparison (Test set)</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Policy</th><th>Budget</th><th>Flagged %</th><th>Genuine Blocked</th><th>Dollar Recall</th><th>Net Savings</th></tr></thead>
+          <tbody>${policyRows
+            .map(
+              (p) =>
+                `<tr><td>${esc(p.policy)}</td><td>${p.constrained ? "≤12% cap" : "Unconstrained"}</td><td>${Number(p.flagged_rate_pct).toFixed(2)}%</td><td>${Number(p.genuine_blocked_count)}</td><td>${Number(p.dollar_recall_pct).toFixed(1)}%</td><td><strong>${money(p.net_savings)}</strong></td></tr>`
+            )
+            .join("")}</tbody>
+        </table></div>
+      </div>`
+    : "";
+
   let html = `<h2>Model on unseen test data</h2>
     <div class="row three">
       ${stat(m.roc_auc != null ? Number(m.roc_auc).toFixed(3) : "n/a", "ROC-AUC")}
       ${stat(m.pr_auc != null ? Number(m.pr_auc).toFixed(3) : "n/a", "PR-AUC")}
-      ${stat(pct(m.fraud_recall_pct), "of fraud verified or blocked")}
-    </div>`;
+      ${stat(pct(m.fraud_recall_pct), `Fraud recall (${esc(m.active_policy || "policy")})`)}
+    </div>
+    ${ablationHtml}
+    ${policyHtml}`;
   if (!token) {
     $("#dash-body").innerHTML = html + '<p class="card">Sign in to see live activity.</p>';
     return;

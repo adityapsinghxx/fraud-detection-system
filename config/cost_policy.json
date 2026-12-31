@@ -1,13 +1,15 @@
 {
   "F": 0.5,
+  "V_friction": 0.0,
   "s": 0.15,
   "d": 0.1,
   "m": 0.2,
   "K": 20.0,
-  "active_policy": "amount_aware",
+  "max_flagged_rate": 0.12,
+  "active_policy": "global_thresholds",
   "baseline_thresholds": {
     "t_verify": 0.0842,
     "t_block": 0.6779
   },
-  "assumptions_note": "Illustrative merchant assumptions; not provided by IEEE-CIS dataset."
+  "assumptions_note": "Illustrative merchant assumptions; active_policy enforces <=12% review budget (global_thresholds until retrained with constrained V_friction)."
 }

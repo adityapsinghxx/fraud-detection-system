@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, log_loss
+from sklearn.metrics import average_precision_score, brier_score_loss, log_loss
 
 
 def _clip_probs(probs: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -86,7 +86,55 @@ def evaluate_calibration(probs: np.ndarray, y_true: np.ndarray) -> dict[str, flo
         "brier": round(float(brier_score_loss(y, p)), 6),
         "log_loss": round(float(log_loss(y, _clip_probs(p), labels=[0, 1])), 6),
         "ece": round(compute_ece(p, y), 6),
+        "pr_auc": round(float(average_precision_score(y, p)), 5),
     }
+
+
+def select_best_calibrator(
+    raw_cal: np.ndarray,
+    y_cal: np.ndarray,
+    raw_eval: np.ndarray,
+    y_eval: np.ndarray,
+    max_pr_auc_drop: float = 0.005,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Fit none/platt/isotonic on val_cal, compare on val_eval, pick lowest log_loss without PR-AUC collapse."""
+    candidates: list[dict[str, Any]] = [
+        {"method": "none"},
+        fit_platt_calibrator(raw_cal, y_cal),
+        fit_isotonic_calibrator(raw_cal, y_cal),
+    ]
+    uncal_pr = float(average_precision_score(y_eval, np.clip(raw_eval, 0.0, 1.0)))
+
+    rows: list[dict[str, Any]] = []
+    eligible: list[tuple[float, float, dict[str, Any]]] = []
+    for cal in candidates:
+        probs_eval = apply_calibrator(raw_eval, cal)
+        metrics = evaluate_calibration(probs_eval, y_eval)
+        pr_drop = uncal_pr - metrics["pr_auc"]
+        keeps_rank = pr_drop <= max_pr_auc_drop
+        rows.append(
+            {
+                "method": cal["method"],
+                **metrics,
+                "pr_auc_delta": round(-pr_drop, 5),
+                "selected": False,
+            }
+        )
+        if keeps_rank:
+            eligible.append((metrics["log_loss"], metrics["ece"], cal))
+
+    if eligible:
+        eligible.sort(key=lambda item: (item[0], item[1]))
+        winner = eligible[0][2]
+    else:
+        winner = candidates[1]  # fallback to Platt
+
+    for row in rows:
+        if row["method"] == winner["method"]:
+            row["selected"] = True
+            break
+
+    return winner, rows
 
 
 def build_reliability_table(probs: np.ndarray, y_true: np.ndarray, n_bins: int = 10) -> list[dict[str, Any]]:

@@ -8,11 +8,13 @@ import numpy as np
 
 DEFAULT_COST_POLICY: dict[str, Any] = {
     "F": 0.50,
+    "V_friction": 0.0,
     "s": 0.15,
     "d": 0.10,
     "m": 0.20,
     "K": 20.0,
-    "active_policy": "amount_aware",
+    "max_flagged_rate": 0.12,
+    "active_policy": "global_thresholds",
     "baseline_thresholds": {"t_verify": 0.03, "t_block": 0.55},
 }
 
@@ -36,13 +38,14 @@ def compute_expected_costs(prob: float, amount: float, policy: dict[str, Any]) -
     p = float(np.clip(prob, 0.0, 1.0))
     amt = max(0.0, float(amount))
     f_fee = float(policy.get("F", 0.50))
+    v_fric = float(policy.get("V_friction", 0.0))
     s_slip = float(policy.get("s", 0.15))
     d_drop = float(policy.get("d", 0.10))
     m_margin = float(policy.get("m", 0.20))
     k_annoy = float(policy.get("K", 20.0))
 
     approve_cost = p * amt
-    verify_cost = f_fee + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
+    verify_cost = f_fee + v_fric + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
     block_cost = (1.0 - p) * (m_margin * amt + k_annoy)
     return {
         "Approve": round(approve_cost, 6),
@@ -54,7 +57,7 @@ def compute_expected_costs(prob: float, amount: float, policy: dict[str, Any]) -
 def decide_transaction(prob: float, amount: float, policy: dict[str, Any]) -> dict[str, Any]:
     p = float(np.clip(prob, 0.0, 1.0))
     amt = max(0.0, float(amount))
-    mode = str(policy.get("active_policy", "amount_aware"))
+    mode = str(policy.get("active_policy", "global_thresholds"))
     costs = compute_expected_costs(p, amt, policy)
     exposure = p * amt
 
@@ -98,13 +101,14 @@ def predict_decisions_amount_aware(
     p = np.clip(np.asarray(probs, dtype=np.float64), 0.0, 1.0)
     amt = np.maximum(0.0, np.asarray(amounts, dtype=np.float64))
     f_fee = float(policy.get("F", 0.50))
+    v_fric = float(policy.get("V_friction", 0.0))
     s_slip = float(policy.get("s", 0.15))
     d_drop = float(policy.get("d", 0.10))
     m_margin = float(policy.get("m", 0.20))
     k_annoy = float(policy.get("K", 20.0))
 
     c_app = p * amt
-    c_ver = f_fee + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
+    c_ver = f_fee + v_fric + p * s_slip * amt + (1.0 - p) * d_drop * m_margin * amt
     c_blk = (1.0 - p) * (m_margin * amt + k_annoy)
 
     stack = np.vstack([c_app, c_ver, c_blk])
@@ -119,6 +123,7 @@ def evaluate_policy(
     amounts: np.ndarray,
     policy: dict[str, Any],
 ) -> dict[str, float]:
+    """Evaluate realized merchant economics under unified F, s, d, m, K yardstick."""
     dec = np.asarray(decisions, dtype=object)
     y = np.asarray(y_true, dtype=np.int64)
     amt = np.maximum(0.0, np.asarray(amounts, dtype=np.float64))
@@ -129,30 +134,36 @@ def evaluate_policy(
     m_margin = float(policy.get("m", 0.20))
     k_annoy = float(policy.get("K", 20.0))
 
-    costs = np.zeros(len(y), dtype=np.float64)
-    for i in range(len(y)):
-        d = dec[i]
-        fraud = y[i] == 1
-        a = amt[i]
-        if d == "Approve":
-            costs[i] = a if fraud else 0.0
-        elif d == "Verify":
-            costs[i] = f_fee + (s_slip * a if fraud else d_drop * m_margin * a)
-        else:
-            costs[i] = 0.0 if fraud else (m_margin * a + k_annoy)
+    is_fraud = y == 1
+    is_app = dec == "Approve"
+    is_ver = dec == "Verify"
+    is_blk = dec == "Block"
 
-    baseline_loss = float(np.sum(amt[y == 1]))
+    costs = np.zeros(len(y), dtype=np.float64)
+    costs[is_app & is_fraud] = amt[is_app & is_fraud]
+    costs[is_ver & is_fraud] = f_fee + s_slip * amt[is_ver & is_fraud]
+    costs[is_ver & ~is_fraud] = f_fee + d_drop * m_margin * amt[is_ver & ~is_fraud]
+    costs[is_blk & ~is_fraud] = m_margin * amt[is_blk & ~is_fraud] + k_annoy
+
+    baseline_loss = float(np.sum(amt[is_fraud]))
     total_cost = float(np.sum(costs))
-    genuine_blocked = int(np.sum((dec == "Block") & (y == 0)))
-    fraud_approved = int(np.sum((dec == "Approve") & (y == 1)))
-    fraud_total = int(np.sum(y == 1))
-    fraud_caught_amt = float(np.sum(amt[(dec != "Approve") & (y == 1)]))
+    genuine_blocked = int(np.sum(is_blk & ~is_fraud))
+    genuine_total = int(np.sum(~is_fraud))
+    fraud_approved = int(np.sum(is_app & is_fraud))
+    fraud_total = int(np.sum(is_fraud))
+    fraud_caught_amt = float(np.sum(amt[(~is_app) & is_fraud]))
+    flagged_count = int(np.sum(~is_app))
+    flagged_fraud = int(np.sum((~is_app) & is_fraud))
 
     return {
         "total_realized_cost": round(total_cost, 2),
         "net_savings": round(baseline_loss - total_cost, 2),
-        "flagged_rate_pct": round(float(np.mean(dec != "Approve")) * 100.0, 2),
+        "flagged_rate_pct": round(float(np.mean(~is_app)) * 100.0, 2) if len(y) else 0.0,
+        "verify_rate_pct": round(float(np.mean(is_ver)) * 100.0, 2) if len(y) else 0.0,
+        "block_rate_pct": round(float(np.mean(is_blk)) * 100.0, 2) if len(y) else 0.0,
         "genuine_blocked_count": genuine_blocked,
+        "false_block_rate_pct": round((genuine_blocked / genuine_total) * 100.0, 4) if genuine_total else 0.0,
+        "precision_flagged_pct": round((flagged_fraud / flagged_count) * 100.0, 2) if flagged_count else 0.0,
         "missed_fraud_count": fraud_approved,
         "dollar_recall_pct": round((fraud_caught_amt / baseline_loss) * 100.0, 2) if baseline_loss > 0 else 0.0,
         "fraud_recall_pct": round(((fraud_total - fraud_approved) / fraud_total) * 100.0, 2) if fraud_total > 0 else 0.0,
@@ -167,7 +178,7 @@ def fit_global_cost_thresholds(
     max_flagged_rate: float = 0.12,
 ) -> tuple[float, float, float]:
     p = np.asarray(probs, dtype=np.float64)
-    grid = np.linspace(0.01, 0.95, 39)
+    grid = np.linspace(0.01, 0.95, 48)
     best_cost = float("inf")
     best_pair = (0.03, 0.55)
 
@@ -192,3 +203,32 @@ def fit_global_cost_thresholds(
         best_pair = (tv, tb)
 
     return best_pair[0], best_pair[1], round(best_cost, 2)
+
+
+def fit_constrained_amount_aware_friction(
+    probs: np.ndarray,
+    amounts: np.ndarray,
+    policy: dict[str, Any],
+    max_flagged_rate: float = 0.12,
+) -> float:
+    """Find minimum V_friction >= 0 so amount_aware flags <= max_flagged_rate of traffic."""
+    p = np.asarray(probs, dtype=np.float64)
+    amt = np.asarray(amounts, dtype=np.float64)
+
+    base_dec = predict_decisions_amount_aware(p, amt, {**policy, "V_friction": 0.0})
+    if float(np.mean(base_dec != "Approve")) <= max_flagged_rate:
+        return 0.0
+
+    lo, hi = 0.0, 250.0
+    # Ensure upper bound satisfies constraint even on high-value datasets
+    while float(np.mean(predict_decisions_amount_aware(p, amt, {**policy, "V_friction": hi}) != "Approve")) > max_flagged_rate and hi < 10_000.0:
+        hi *= 2.0
+
+    for _ in range(36):
+        mid = 0.5 * (lo + hi)
+        dec = predict_decisions_amount_aware(p, amt, {**policy, "V_friction": mid})
+        if float(np.mean(dec != "Approve")) <= max_flagged_rate:
+            hi = mid
+        else:
+            lo = mid
+    return round(hi, 4)

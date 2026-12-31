@@ -13,7 +13,10 @@ from typing import Any
 from src.features import (
     compute_single_tx_features,
     make_card_group,
+    make_card_id_key,
+    make_device_addr_key,
     make_device_signature,
+    make_email_addr_key,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -43,6 +46,12 @@ def get_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> None:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+
+
 def init_db(db_path: Path | None = None) -> None:
     with get_connection(db_path) as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
@@ -64,7 +73,10 @@ def init_db(db_path: Path | None = None) -> None:
                 created_at TEXT NOT NULL,
                 event_ts REAL NOT NULL,
                 card_group TEXT,
+                card_id_key TEXT,
                 device_key TEXT,
+                device_addr_key TEXT,
+                email_addr_key TEXT,
                 transaction_amt REAL NOT NULL,
                 risk_score REAL NOT NULL,
                 expected_dollar_exposure REAL NOT NULL,
@@ -80,8 +92,22 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
+        # Non-destructive migration for existing SQLite files
+        _ensure_column(conn, "transactions", "card_id_key", "TEXT")
+        _ensure_column(conn, "transactions", "device_addr_key", "TEXT")
+        _ensure_column(conn, "transactions", "email_addr_key", "TEXT")
+
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tx_card_ts ON transactions(card_group, event_ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tx_card_id_ts ON transactions(card_id_key, event_ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tx_dev_addr_ts ON transactions(device_addr_key, event_ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tx_em_addr_ts ON transactions(email_addr_key, event_ts)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tx_decision ON transactions(decision, id DESC)"
@@ -118,36 +144,70 @@ def compute_live_history_features(
     db_path: Path | None = None,
 ) -> tuple[str | None, int, dict[str, Any]]:
     card_group = build_card_group(payload)
+    card_id_key = make_card_id_key(payload.get("card1"), payload.get("card2"))
+    dev_sig = build_device_key(payload)
+    device_addr_key = make_device_addr_key(dev_sig, payload.get("addr1"))
+    email_addr_key = make_email_addr_key(payload.get("P_emaildomain"), payload.get("addr1"))
+
     tx_for_features = {**payload, "TransactionDT": event_ts}
 
-    if not card_group:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if card_group:
+        clauses.append("card_group = ?")
+        params.append(card_group)
+    if card_id_key:
+        clauses.append("card_id_key = ?")
+        params.append(card_id_key)
+    if device_addr_key:
+        clauses.append("(device_addr_key = ? AND event_ts >= ?)")
+        params.extend([device_addr_key, event_ts - 86400.0])
+    if email_addr_key:
+        clauses.append("(email_addr_key = ? AND event_ts >= ?)")
+        params.extend([email_addr_key, event_ts - 86400.0])
+
+    if not clauses:
         feats = compute_single_tx_features(tx_for_features, [])
         feats.pop("card_group", None)
         return None, 0, feats
 
+    where_entities = " OR ".join(clauses)
     with get_connection(db_path) as conn:
         rows = conn.execute(
-            """
-            SELECT event_ts, transaction_amt, device_key
+            f"""
+            SELECT event_ts, transaction_amt, card_group, card_id_key,
+                   device_key, device_addr_key, email_addr_key, payload_json
             FROM transactions
-            WHERE card_group = ? AND event_ts <= ?
-            ORDER BY event_ts ASC
+            WHERE ({where_entities}) AND event_ts <= ?
+            ORDER BY event_ts ASC, id ASC
             """,
-            (card_group, event_ts),
+            [*params, event_ts],
         ).fetchall()
 
-    past_events = [
-        {
-            "TransactionDT": float(r["event_ts"]),
-            "TransactionAmt": float(r["transaction_amt"]),
-            "card_group": card_group,
-            "_device_sig": r["device_key"],
-        }
-        for r in rows
-    ]
+    past_events: list[dict[str, Any]] = []
+    primary_matches = 0
+    for r in rows:
+        p_json = json.loads(r["payload_json"] or "{}")
+        if card_group and r["card_group"] == card_group:
+            primary_matches += 1
+        past_events.append(
+            {
+                "TransactionDT": float(r["event_ts"]),
+                "TransactionAmt": float(r["transaction_amt"]),
+                "card_group": r["card_group"],
+                "card_id_key": r["card_id_key"],
+                "_device_sig": r["device_key"],
+                "device_addr_key": r["device_addr_key"],
+                "email_addr_key": r["email_addr_key"],
+                "ProductCD": p_json.get("ProductCD"),
+                "P_emaildomain": p_json.get("P_emaildomain"),
+                "addr1": p_json.get("addr1"),
+            }
+        )
+
     feats = compute_single_tx_features(tx_for_features, past_events)
     feats.pop("card_group", None)
-    return card_group, len(past_events), feats
+    return card_group, primary_matches, feats
 
 
 def insert_transaction_log(
@@ -164,20 +224,29 @@ def insert_transaction_log(
     review_status = "pending" if decision in {"Verify", "Block"} else "not_required"
     exposure = float(payload.get("TransactionAmt", 0.0)) * float(result["risk_score"])
 
+    card_id_key = make_card_id_key(payload.get("card1"), payload.get("card2"))
+    dev_sig = build_device_key(payload)
+    device_addr_key = make_device_addr_key(dev_sig, payload.get("addr1"))
+    email_addr_key = make_email_addr_key(payload.get("P_emaildomain"), payload.get("addr1"))
+
     with get_connection(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO transactions (
-                created_at, event_ts, card_group, device_key, transaction_amt,
+                created_at, event_ts, card_group, card_id_key, device_key,
+                device_addr_key, email_addr_key, transaction_amt,
                 risk_score, expected_dollar_exposure, decision, decision_reason,
                 review_status, payload_json, computed_features_json, reasons_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now,
                 event_ts,
                 card_group,
-                build_device_key(payload),
+                card_id_key,
+                dev_sig,
+                device_addr_key,
+                email_addr_key,
                 float(payload.get("TransactionAmt", 0.0)),
                 float(result["risk_score"]),
                 exposure,

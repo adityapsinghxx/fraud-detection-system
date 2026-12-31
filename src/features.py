@@ -38,7 +38,7 @@ V2_ENGINEERED_FEATURES: list[str] = [
     "is_new_device_for_card",
 ]
 
-# v3 zero-skew behavioral, multi-window, card1_card2 fallback, and cross-entity features
+# v3 pruned high-signal zero-skew behavioral, fallback, tenure & cross-entity features
 V3_EXTRA_FEATURES: list[str] = [
     "log_amt",
     "amt_cents",
@@ -46,16 +46,11 @@ V3_EXTRA_FEATURES: list[str] = [
     "is_missing_device",
     "has_r_email",
     "email_domain_match",
-    "p_email_tld",
-    "r_email_tld",
-    "device_os_family",
-    "card4_card6",
     "ProductCD_DeviceType",
     "tx_count_5m",
     "tx_count_6h",
     "amt_sum_1h",
     "amt_zscore_card",
-    "amt_to_24h_sum_ratio",
     "amt_vs_last_ratio",
     "velocity_accel",
     "card_distinct_products",
@@ -67,6 +62,7 @@ V3_EXTRA_FEATURES: list[str] = [
     "card_id_tx_count_24h",
     "card_id_amt_to_mean",
     "card_id_time_since_last_tx",
+    "card_id_tenure_hours",
     "card_id_distinct_addrs",
     "device_addr_tx_count_24h",
     "device_addr_distinct_cards_24h",
@@ -74,10 +70,14 @@ V3_EXTRA_FEATURES: list[str] = [
     "email_addr_distinct_cards_24h",
 ]
 
+GATEWAY_CAT_COLS: list[str] = [f"M{i}" for i in range(1, 10)]
+GATEWAY_FEATURES: list[str] = ["dist1", *GATEWAY_CAT_COLS]
+
 ENGINEERED_FEATURES: list[str] = V2_ENGINEERED_FEATURES + V3_EXTRA_FEATURES
 
 V2_APP_FEATURES: list[str] = RAW_APP_FEATURES + V2_ENGINEERED_FEATURES
-APP_FEATURES: list[str] = RAW_APP_FEATURES + ENGINEERED_FEATURES
+V3_APP_FEATURES: list[str] = RAW_APP_FEATURES + ENGINEERED_FEATURES
+APP_FEATURES: list[str] = V3_APP_FEATURES + GATEWAY_FEATURES
 
 BASE_CAT_COLS: list[str] = [
     "ProductCD",
@@ -87,11 +87,8 @@ BASE_CAT_COLS: list[str] = [
     "R_emaildomain",
     "DeviceType",
     "DeviceInfo",
-    "p_email_tld",
-    "r_email_tld",
-    "device_os_family",
-    "card4_card6",
     "ProductCD_DeviceType",
+    *GATEWAY_CAT_COLS,
 ]
 
 ID_CODE_COLS: list[str] = [
@@ -180,33 +177,6 @@ def make_email_addr_key(p_email: Any, addr1: Any) -> str | None:
     return f"{em}@{a1}"
 
 
-def _extract_tld(domain: str | None) -> str:
-    if not domain or "." not in domain:
-        return "missing" if domain is None else domain
-    return domain.rsplit(".", 1)[-1]
-
-
-def _extract_device_os_family(device_type: str | None, device_info: str | None) -> str:
-    if device_type is None and device_info is None:
-        return "missing"
-    info = device_info or ""
-    if "windows" in info:
-        return "windows"
-    if "ios" in info or "iphone" in info or "ipad" in info:
-        return "ios"
-    if "mac" in info:
-        return "macos"
-    if "android" in info or "sm-" in info or "moto" in info or "pixel" in info or "build/" in info:
-        return "android"
-    if "linux" in info:
-        return "linux"
-    if "trident" in info:
-        return "trident"
-    if "rv:" in info:
-        return "firefox_gecko"
-    return f"{device_type or 'unknown'}_other"
-
-
 def _is_round_amount(amt: float) -> int:
     if np.isnan(amt):
         return 0
@@ -222,8 +192,6 @@ def _calc_cents(amt: float) -> float:
 def compute_stateless_features(row: dict[str, Any]) -> dict[str, Any]:
     amt = float(row.get("TransactionAmt") or 0.0)
     pcd = _clean_text(row.get("ProductCD"))
-    c4 = _clean_text(row.get("card4"))
-    c6 = _clean_text(row.get("card6"))
     a1 = normalize_id_value(row.get("addr1"))
     p_em = _clean_text(row.get("P_emaildomain"))
     r_em = _clean_text(row.get("R_emaildomain"))
@@ -240,10 +208,6 @@ def compute_stateless_features(row: dict[str, Any]) -> dict[str, Any]:
         "is_missing_device": 1 if dev_sig is None else 0,
         "has_r_email": 1 if r_em is not None else 0,
         "email_domain_match": 1 if (p_em is not None and r_em is not None and p_em == r_em) else 0,
-        "p_email_tld": _extract_tld(p_em),
-        "r_email_tld": _extract_tld(r_em),
-        "device_os_family": _extract_device_os_family(dt, di),
-        "card4_card6": f"{c4 or 'missing'}_{c6 or 'missing'}",
         "ProductCD_DeviceType": f"{pcd or 'missing'}_{dt or 'missing'}",
     }
 
@@ -257,8 +221,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     pcds = out["ProductCD"].tolist() if "ProductCD" in out.columns else [None] * n
     c1_vals = out["card1"].tolist() if "card1" in out.columns else [None] * n
     c2_vals = out["card2"].tolist() if "card2" in out.columns else [None] * n
-    c4_vals = out["card4"].tolist() if "card4" in out.columns else [None] * n
-    c6_vals = out["card6"].tolist() if "card6" in out.columns else [None] * n
     a1_vals = out["addr1"].tolist() if "addr1" in out.columns else [None] * n
     p_em_vals = out["P_emaildomain"].tolist() if "P_emaildomain" in out.columns else [None] * n
     r_em_vals = out["R_emaildomain"].tolist() if "R_emaildomain" in out.columns else [None] * n
@@ -275,10 +237,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     is_missing_device = np.zeros(n, dtype=np.int8)
     has_r_email = np.zeros(n, dtype=np.int8)
     email_domain_match = np.zeros(n, dtype=np.int8)
-    p_email_tld: list[str] = ["missing"] * n
-    r_email_tld: list[str] = ["missing"] * n
-    device_os_family: list[str] = ["missing"] * n
-    card4_card6: list[str] = ["missing_missing"] * n
     product_device_type: list[str] = ["missing_missing"] * n
 
     # Primary card_group arrays
@@ -291,7 +249,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     amt_sum_24h = np.zeros(n, dtype=np.float64)
     amt_to_card_mean = np.ones(n, dtype=np.float64)
     amt_zscore_card = np.zeros(n, dtype=np.float64)
-    amt_to_24h_sum_ratio = np.zeros(n, dtype=np.float64)
     amt_vs_last_ratio = np.ones(n, dtype=np.float64)
     velocity_accel = np.zeros(n, dtype=np.float64)
     time_since_last_tx = np.full(n, -1.0, dtype=np.float64)
@@ -308,6 +265,7 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     card_id_tx_count_24h = np.zeros(n, dtype=np.int32)
     card_id_amt_to_mean = np.ones(n, dtype=np.float64)
     card_id_time_since_last_tx = np.full(n, -1.0, dtype=np.float64)
+    card_id_tenure_hours = np.zeros(n, dtype=np.float64)
     card_id_distinct_addrs = np.zeros(n, dtype=np.int32)
 
     # Localized cross-entity arrays
@@ -319,9 +277,8 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     # State stores
     # card_group -> [count, mean, m2, last_dt, last_amt, win_5m, win_1h, win_6h, win_24h, seen_dev, seen_pcd, seen_em]
     grp_state: dict[str, list[Any]] = {}
-    # card_id -> [count, amt_sum, last_dt, win_1h, win_24h, seen_addrs]
+    # card_id -> [count, amt_sum, first_dt, last_dt, win_1h, win_24h, seen_addrs]
     id_state: dict[str, list[Any]] = {}
-    # entity_key -> [deque[(dt, card_id_key)], Counter[card_id_key]]
     dev_addr_state: dict[str, list[Any]] = {}
     em_addr_state: dict[str, list[Any]] = {}
 
@@ -331,8 +288,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
         safe_amt = 0.0 if np.isnan(amt) else max(0.0, amt)
 
         pcd = _clean_text(pcds[i])
-        c4 = _clean_text(c4_vals[i])
-        c6 = _clean_text(c6_vals[i])
         a1_norm = normalize_id_value(a1_vals[i])
         p_em = _clean_text(p_em_vals[i])
         r_em = _clean_text(r_em_vals[i])
@@ -347,10 +302,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
         is_missing_device[i] = 1 if dev_sig is None else 0
         has_r_email[i] = 1 if r_em is not None else 0
         email_domain_match[i] = 1 if (p_em is not None and r_em is not None and p_em == r_em) else 0
-        p_email_tld[i] = _extract_tld(p_em)
-        r_email_tld[i] = _extract_tld(r_em)
-        device_os_family[i] = _extract_device_os_family(dev_dt, dev_di)
-        card4_card6[i] = f"{c4 or 'missing'}_{c6 or 'missing'}"
         product_device_type[i] = f"{pcd or 'missing'}_{dev_dt or 'missing'}"
 
         grp = make_card_group(c1_vals[i], c2_vals[i], a1_vals[i])
@@ -391,8 +342,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
                 if cnt >= 2:
                     std = math.sqrt(max(0.0, m2 / (cnt - 1)))
                     amt_zscore_card[i] = (safe_amt - mean) / max(std, 1.0)
-                if s24h > 0.0:
-                    amt_to_24h_sum_ratio[i] = safe_amt / max(s24h, 1.0)
                 if last_amt is not None and last_amt > 0.0:
                     amt_vs_last_ratio[i] = safe_amt / max(last_amt, 1.0)
                 if last_dt is not None:
@@ -410,7 +359,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
                 if p_em is not None and s_em and p_em not in s_em:
                     is_new_email_for_card[i] = 1
 
-            # Welford update
             st[0] += 1
             delta1 = safe_amt - st[1]
             st[1] += delta1 / st[0]
@@ -429,14 +377,14 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
             if p_em is not None:
                 st[11].add(p_em)
 
-        # 2) Coarser card1_card2 fallback history (captures missing-addr1 ProductCD='C' cards)
+        # 2) Coarser card1_card2 fallback history & tenure
         if cid is not None:
             ist = id_state.get(cid)
             if ist is None:
-                ist = [0, 0.0, None, deque(), deque(), set()]
+                ist = [0, 0.0, dt, None, deque(), deque(), set()]
                 id_state[cid] = ist
             else:
-                icnt, isum, ilast_dt, iw1h, iw24h, iaddrs = ist
+                icnt, isum, ifirst_dt, ilast_dt, iw1h, iw24h, iaddrs = ist
                 while iw1h and (dt - iw1h[0]) > 3600.0:
                     iw1h.popleft()
                 while iw24h and (dt - iw24h[0]) > 86400.0:
@@ -449,15 +397,16 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
                     card_id_amt_to_mean[i] = safe_amt / (isum / icnt)
                 if ilast_dt is not None:
                     card_id_time_since_last_tx[i] = dt - ilast_dt
+                card_id_tenure_hours[i] = max(0.0, (dt - ifirst_dt) / 3600.0)
                 card_id_distinct_addrs[i] = len(iaddrs)
 
             ist[0] += 1
             ist[1] += safe_amt
-            ist[2] = dt
-            ist[3].append(dt)
+            ist[3] = dt
             ist[4].append(dt)
+            ist[5].append(dt)
             if a1_norm is not None:
-                ist[5].add(a1_norm)
+                ist[6].add(a1_norm)
 
         # 3) Localized device@addr1 cross-entity 24h velocity
         da_key = make_device_addr_key(dev_sig, a1_norm)
@@ -511,10 +460,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     out["is_missing_device"] = is_missing_device
     out["has_r_email"] = has_r_email
     out["email_domain_match"] = email_domain_match
-    out["p_email_tld"] = p_email_tld
-    out["r_email_tld"] = r_email_tld
-    out["device_os_family"] = device_os_family
-    out["card4_card6"] = card4_card6
     out["ProductCD_DeviceType"] = product_device_type
 
     out["card_tx_count"] = card_tx_count
@@ -526,7 +471,6 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     out["amt_sum_24h"] = amt_sum_24h
     out["amt_to_card_mean"] = amt_to_card_mean
     out["amt_zscore_card"] = amt_zscore_card
-    out["amt_to_24h_sum_ratio"] = amt_to_24h_sum_ratio
     out["amt_vs_last_ratio"] = amt_vs_last_ratio
     out["velocity_accel"] = velocity_accel
     out["time_since_last_tx"] = time_since_last_tx
@@ -542,6 +486,7 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     out["card_id_tx_count_24h"] = card_id_tx_count_24h
     out["card_id_amt_to_mean"] = card_id_amt_to_mean
     out["card_id_time_since_last_tx"] = card_id_time_since_last_tx
+    out["card_id_tenure_hours"] = card_id_tenure_hours
     out["card_id_distinct_addrs"] = card_id_distinct_addrs
 
     out["device_addr_tx_count_24h"] = device_addr_tx_count_24h
@@ -571,7 +516,6 @@ def compute_single_tx_features(
 
     stateless = compute_stateless_features(tx)
 
-    # Chronological ordering matters for Welford mean/std & last_amt parity
     eligible: list[tuple[float, int, dict[str, Any]]] = []
     for idx, prev in enumerate(past_txs):
         prev_dt = float(prev["TransactionDT"])
@@ -579,7 +523,6 @@ def compute_single_tx_features(
             eligible.append((prev_dt, idx, prev))
     eligible.sort(key=lambda item: (item[0], item[1]))
 
-    # Card group state
     g_cnt = 0
     g_mean = 0.0
     g_m2 = 0.0
@@ -595,15 +538,14 @@ def compute_single_tx_features(
     g_pcds: set[str] = set()
     g_ems: set[str] = set()
 
-    # Card ID state
     id_cnt = 0
     id_sum = 0.0
+    id_first_dt: float | None = None
     id_last_dt: float | None = None
     id_1h = 0
     id_24h = 0
     id_addrs: set[str] = set()
 
-    # Cross-entity 24h state
     da_24h = 0
     da_cards: set[str] = set()
     ea_24h = 0
@@ -623,7 +565,6 @@ def compute_single_tx_features(
             else make_device_signature(prev.get("DeviceType"), prev.get("DeviceInfo"))
         )
 
-        # Resolve prev card_group
         has_grp_keys = (
             "card_group" in prev or "card1" in prev or "card2" in prev or "addr1" in prev
         )
@@ -636,7 +577,6 @@ def compute_single_tx_features(
         else:
             prev_grp = grp
 
-        # Resolve prev card_id_key
         has_cid_keys = "card_id_key" in prev or "card1" in prev or "card2" in prev
         if has_cid_keys:
             prev_cid = prev.get("card_id_key")
@@ -673,6 +613,8 @@ def compute_single_tx_features(
         if cid is not None and prev_cid == cid:
             id_cnt += 1
             id_sum += prev_amt
+            if id_first_dt is None:
+                id_first_dt = prev_dt
             id_last_dt = prev_dt
             if delta <= 3600.0:
                 id_1h += 1
@@ -717,7 +659,6 @@ def compute_single_tx_features(
         "amt_sum_24h": float(g_sum_24h),
         "amt_to_card_mean": (amt / g_mean) if (g_cnt > 0 and g_mean > 0.0) else 1.0,
         "amt_zscore_card": float(amt_z),
-        "amt_to_24h_sum_ratio": (amt / max(g_sum_24h, 1.0)) if g_sum_24h > 0.0 else 0.0,
         "amt_vs_last_ratio": (amt / max(g_last_amt, 1.0)) if (g_last_amt is not None and g_last_amt > 0.0) else 1.0,
         "velocity_accel": g_1h / max(g_24h / 24.0, 0.25),
         "time_since_last_tx": (dt - g_last_dt) if g_last_dt is not None else -1.0,
@@ -732,6 +673,7 @@ def compute_single_tx_features(
         "card_id_tx_count_24h": id_24h,
         "card_id_amt_to_mean": (amt / (id_sum / id_cnt)) if (id_cnt > 0 and id_sum > 0.0) else 1.0,
         "card_id_time_since_last_tx": (dt - id_last_dt) if id_last_dt is not None else -1.0,
+        "card_id_tenure_hours": max(0.0, (dt - id_first_dt) / 3600.0) if id_first_dt is not None else 0.0,
         "card_id_distinct_addrs": len(id_addrs),
         "device_addr_tx_count_24h": da_24h,
         "device_addr_distinct_cards_24h": len(da_cards),
@@ -750,7 +692,11 @@ def _normalize_cat_series(series: pd.Series, col: str) -> pd.Series:
 
 def fit_category_levels(df: pd.DataFrame, cat_cols: list[str]) -> dict[str, list[str]]:
     return {
-        col: sorted(_normalize_cat_series(df[col], col).dropna().unique().tolist())
+        col: (
+            sorted(_normalize_cat_series(df[col], col).dropna().unique().tolist())
+            if col in df.columns
+            else []
+        )
         for col in cat_cols
     }
 

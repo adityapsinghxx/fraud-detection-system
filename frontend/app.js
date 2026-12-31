@@ -19,6 +19,9 @@ const base = {
   R_emaildomain: "",
   DeviceType: "desktop",
   DeviceInfo: "Windows",
+  dist1: 4,
+  M4: "M0",
+  M6: "T",
 };
 
 const PRODUCT_OPTIONS = [
@@ -40,7 +43,15 @@ const presets = [
   [
     "Big spend on a new phone",
     "$1,850 to a protonmail address",
-    { TransactionAmt: 1850, R_emaildomain: "protonmail.com", DeviceType: "mobile", DeviceInfo: "iOS Device" },
+    {
+      TransactionAmt: 1850,
+      R_emaildomain: "protonmail.com",
+      DeviceType: "mobile",
+      DeviceInfo: "iOS Device",
+      dist1: 310,
+      M4: "M2",
+      M6: "F",
+    },
   ],
   [
     "Unfamiliar card",
@@ -57,6 +68,9 @@ const presets = [
       P_emaildomain: "yahoo.com",
       R_emaildomain: "mail.ru",
       DeviceInfo: "Linux",
+      dist1: 480,
+      M4: "M2",
+      M6: "F",
     },
   ],
 ];
@@ -76,6 +90,16 @@ const names = {
   card6: "Debit or credit",
   addr1: "Billing region",
   addr2: "Billing country code",
+  dist1: "Billing–shipping distance",
+  M1: "Gateway match M1",
+  M2: "Gateway match M2",
+  M3: "Gateway match M3",
+  M4: "Order risk tier (M4)",
+  M5: "Holder match (M5)",
+  M6: "AVS address match (M6)",
+  M7: "Gateway match M7",
+  M8: "Gateway match M8",
+  M9: "Gateway match M9",
   is_round_amt: "Round-number amount",
   card_tx_count: "Past payments on card",
   tx_count_1h: "Payments in last hour",
@@ -91,16 +115,11 @@ const names = {
   is_missing_device: "Missing device info",
   has_r_email: "Has recipient email",
   email_domain_match: "Same buyer/recipient domain",
-  p_email_tld: "Buyer email TLD",
-  r_email_tld: "Recipient email TLD",
-  device_os_family: "Device OS family",
-  card4_card6: "Network & card type",
   ProductCD_DeviceType: "Product & device",
   tx_count_5m: "Payments in last 5m",
   tx_count_6h: "Payments in last 6h",
   amt_sum_1h: "Spend in last hour",
   amt_zscore_card: "Spend z-score vs card",
-  amt_to_24h_sum_ratio: "Amount vs 24h spend",
   amt_vs_last_ratio: "Amount vs previous payment",
   velocity_accel: "1h vs 24h burst ratio",
   card_distinct_products: "Products used on card",
@@ -112,6 +131,7 @@ const names = {
   card_id_tx_count_24h: "Card ID 24h payments",
   card_id_amt_to_mean: "Card ID amount ratio",
   card_id_time_since_last_tx: "Card ID seconds since last",
+  card_id_tenure_hours: "Card ID tenure (hours)",
   card_id_distinct_addrs: "Regions used on card ID",
   device_addr_tx_count_24h: "Device+region 24h payments",
   device_addr_distinct_cards_24h: "Cards on device+region (24h)",
@@ -139,7 +159,9 @@ for (const k of Object.keys(base)) {
 }
 
 const form = $("#form");
-const fill = (v) => Object.entries({ ...base, ...v }).forEach(([k, x]) => (form.elements[k].value = x));
+const fill = (v) => Object.entries({ ...base, ...v }).forEach(([k, x]) => {
+  if (form.elements[k]) form.elements[k].value = x ?? "";
+});
 fill({});
 
 presets.forEach(([title, text, values]) => {

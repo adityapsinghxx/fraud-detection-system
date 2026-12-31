@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -38,24 +39,29 @@ from src.decision import (  # noqa: E402
 from src.features import (  # noqa: E402
     APP_FEATURES,
     BASE_CAT_COLS,
+    GATEWAY_FEATURES,
     ID_CODE_COLS,
     RAW_APP_FEATURES,
     V2_APP_FEATURES,
+    V3_APP_FEATURES,
     add_engineered_features,
     apply_feature_schema,
     fit_category_levels,
+)
+
+warnings.filterwarnings(
+    "ignore",
+    message="LightGBM binary classifier with TreeExplainer shap values output has changed*",
 )
 
 DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
 CONFIG_PATH = BASE_DIR / "config" / "cost_policy.json"
 
-OFFLINE_EXTRA_CANDIDATES: list[str] = [
-    "dist1",
+OFFLINE_VESTA_CANDIDATES: list[str] = [
     "dist2",
     *[f"C{i}" for i in range(1, 15)],
     *[f"D{i}" for i in range(1, 16)],
-    *[f"M{i}" for i in range(1, 10)],
 ]
 
 
@@ -296,7 +302,10 @@ def run_training(
     # --- Progressive Ablation Stages ---
     raw_cats = [c for c in (BASE_CAT_COLS + ID_CODE_COLS) if c in RAW_APP_FEATURES]
     v2_cats = [c for c in (BASE_CAT_COLS + ID_CODE_COLS) if c in V2_APP_FEATURES]
-    v3_cats = [c for c in (BASE_CAT_COLS + ID_CODE_COLS) if c in APP_FEATURES]
+    v3_cats = [c for c in (BASE_CAT_COLS + ID_CODE_COLS) if c in V3_APP_FEATURES]
+    has_gateway = any(col in df.columns for col in GATEWAY_FEATURES)
+    champion_features = APP_FEATURES if has_gateway else V3_APP_FEATURES
+    champion_cats = [c for c in (BASE_CAT_COLS + ID_CODE_COLS) if c in champion_features]
 
     ablation_rows: list[dict[str, Any]] = []
 
@@ -322,30 +331,46 @@ def run_training(
         _score_stage("stage_2_lgb_v2", "LightGBM v2 (+Card Velocity)", True, len(V2_APP_FEATURES), y_val_eval, lgb_v2_val, y_test, lgb_v2_test)
     )
 
-    # Stage 3: Hyperparameter CV & v3 Champion (all zero-skew live features)
-    cat_levels = fit_category_levels(train_df, v3_cats)
-    X_train_v3 = apply_feature_schema(train_df, APP_FEATURES, cat_levels)
-    X_val_cal_v3 = apply_feature_schema(val_cal_df, APP_FEATURES, cat_levels)
-    X_val_eval_v3 = apply_feature_schema(val_eval_df, APP_FEATURES, cat_levels)
-    X_test_v3 = apply_feature_schema(test_df, APP_FEATURES, cat_levels)
+    # Stage 3: LightGBM v3 (51 features: pruned behavioral, fallback, tenure & cross-entity)
+    reg_v3_params = {
+        **base_lgb_params,
+        "num_leaves": 47,
+        "min_child_samples": 120,
+        "cat_smooth": 30.0,
+        "cat_l2": 25.0,
+        "colsample_bytree": 0.65,
+        "reg_lambda": 5.0,
+    }
+    _, _, lgb_v3_val, lgb_v3_test = _train_lgb_stage(
+        train_df, val_eval_df, test_df, V3_APP_FEATURES, v3_cats, reg_v3_params, num_boost_round=num_boost_round
+    )
+    ablation_rows.append(
+        _score_stage("stage_3_lgb_v3", "LightGBM v3 (+Cross-Entity & Tenure)", True, len(V3_APP_FEATURES), y_val_eval, lgb_v3_val, y_test, lgb_v3_test)
+    )
 
+    # Stage 4: Champion Deployable Model (+Real-Time Gateway AVS & Distance signals)
+    cat_levels = fit_category_levels(train_df, champion_cats)
+    X_train_ch = apply_feature_schema(train_df, champion_features, cat_levels)
+    X_val_cal_ch = apply_feature_schema(val_cal_df, champion_features, cat_levels)
+    X_val_eval_ch = apply_feature_schema(val_eval_df, champion_features, cat_levels)
+    X_test_ch = apply_feature_schema(test_df, champion_features, cat_levels)
+
+    # Stronger regularization candidates (avoid 95-leaf overfitting on high-cardinality IDs)
     candidates = {
-        "cfg1_baseline_reg": {
+        "cfg_reg_31": {
             **base_lgb_params,
-            "min_child_samples": 50,
-            "cat_smooth": 10.0,
-            "cat_l2": 10.0,
-            "colsample_bytree": 0.8,
-        },
-        "cfg2_strong_cat_reg": {**base_lgb_params},
-        "cfg3_deeper_l2": {
-            **base_lgb_params,
-            "learning_rate": 0.025,
-            "num_leaves": 95,
-            "min_child_samples": 80,
-            "reg_alpha": 1.0,
+            "num_leaves": 31,
+            "min_child_samples": 150,
+            "cat_smooth": 35.0,
+            "cat_l2": 30.0,
+            "colsample_bytree": 0.65,
             "reg_lambda": 5.0,
-            "colsample_bytree": 0.7,
+        },
+        "cfg_reg_47": {
+            **reg_v3_params,
+        },
+        "cfg_reg_63": {
+            **base_lgb_params,
         },
     }
 
@@ -355,15 +380,15 @@ def run_training(
         scores = []
         for tr_idx, va_idx in splits:
             booster = _train_lgb_booster(
-                X_train_v3.iloc[tr_idx],
+                X_train_ch.iloc[tr_idx],
                 y_train[tr_idx],
-                X_train_v3.iloc[va_idx],
+                X_train_ch.iloc[va_idx],
                 y_train[va_idx],
-                v3_cats,
+                champion_cats,
                 params,
                 num_boost_round=min(num_boost_round, 800),
             )
-            preds = booster.predict(X_train_v3.iloc[va_idx])
+            preds = booster.predict(X_train_ch.iloc[va_idx])
             scores.append(float(average_precision_score(y_train[va_idx], preds)))
         mean_ap = float(np.mean(scores))
         print(f"CV {name}: PR-AUC={mean_ap:.5f} +/- {np.std(scores):.5f}")
@@ -372,11 +397,11 @@ def run_training(
 
     split_idx = int(len(train_df) * 0.85)
     cv_booster = _train_lgb_booster(
-        X_train_v3.iloc[:split_idx],
+        X_train_ch.iloc[:split_idx],
         y_train[:split_idx],
-        X_train_v3.iloc[split_idx:],
+        X_train_ch.iloc[split_idx:],
         y_train[split_idx:],
-        v3_cats,
+        champion_cats,
         best_params,
         num_boost_round=num_boost_round,
     )
@@ -384,30 +409,48 @@ def run_training(
 
     frozen_params = {**best_params}
     frozen_params.pop("metric", None)
-    tr_full = lgb.Dataset(X_train_v3, label=y_train, categorical_feature=v3_cats, free_raw_data=False)
+    tr_full = lgb.Dataset(X_train_ch, label=y_train, categorical_feature=champion_cats, free_raw_data=False)
     frozen_booster = lgb.train(frozen_params, tr_full, num_boost_round=best_iters)
 
     target_models_dir.mkdir(parents=True, exist_ok=True)
     frozen_booster.save_model(str(target_models_dir / "app_lgb.txt"))
 
-    raw_cal = frozen_booster.predict(X_val_cal_v3)
-    raw_eval = frozen_booster.predict(X_val_eval_v3)
-    raw_test = frozen_booster.predict(X_test_v3)
+    raw_cal = frozen_booster.predict(X_val_cal_ch)
+    raw_eval = frozen_booster.predict(X_val_eval_ch)
+    raw_test = frozen_booster.predict(X_test_ch)
 
-    ablation_rows.append(
-        _score_stage("stage_3_lgb_v3", f"LightGBM v3 (+Cross-Entity & Behavioral, {best_name})", True, len(APP_FEATURES), y_val_eval, raw_eval, y_test, raw_test)
-    )
+    if has_gateway:
+        ablation_rows.append(
+            _score_stage(
+                "stage_4_lgb_v4_gateway",
+                f"LightGBM v4 (+Gateway AVS/Dist, {best_name})",
+                True,
+                len(champion_features),
+                y_val_eval,
+                raw_eval,
+                y_test,
+                raw_test,
+            )
+        )
 
-    # Optional Stage 4: Offline gateway/Vesta upper bound if columns exist in dataset
-    offline_extras = [c for c in OFFLINE_EXTRA_CANDIDATES if c in df.columns]
+    # Optional Stage 5: Offline Vesta ceiling benchmark (batch-only C/D/dist2)
+    offline_extras = [c for c in OFFLINE_VESTA_CANDIDATES if c in df.columns]
     if offline_extras:
-        offline_feats = APP_FEATURES + offline_extras
-        offline_cats = v3_cats + [c for c in offline_extras if c.startswith("M")]
+        offline_feats = champion_features + offline_extras
         _, _, off_val, off_test = _train_lgb_stage(
-            train_df, val_eval_df, test_df, offline_feats, offline_cats, best_params, num_boost_round=min(num_boost_round, 800)
+            train_df, val_eval_df, test_df, offline_feats, champion_cats, best_params, num_boost_round=min(num_boost_round, 800)
         )
         ablation_rows.append(
-            _score_stage("stage_4_offline_ref", "LightGBM Offline Ref (+Vesta C/D/M/dist)", False, len(offline_feats), y_val_eval, off_val, y_test, off_test)
+            _score_stage(
+                "stage_5_offline_ref",
+                "LightGBM Offline Ref (+Vesta C1-C14, D1-D15)",
+                False,
+                len(offline_feats),
+                y_val_eval,
+                off_val,
+                y_test,
+                off_test,
+            )
         )
 
     # --- Calibration Comparison & Selection ---
@@ -434,7 +477,6 @@ def run_training(
     policy["V_friction"] = v_friction
     policy["max_flagged_rate"] = max_flagged
 
-    # Evaluate both <=12% constrained policies on val_eval
     global_eval = evaluate_policy(
         predict_decisions_global(eval_probs, t_verify, t_block), y_val_eval, amt_eval, policy
     )
@@ -448,7 +490,6 @@ def run_training(
         policy,
     )
 
-    # Select active policy strictly among budget-compliant candidates
     aware_within_budget = constrained_aware_eval["flagged_rate_pct"] <= (max_flagged * 100.0 + 1.5)
     use_aware = aware_within_budget and (
         constrained_aware_eval["total_realized_cost"] <= global_eval["total_realized_cost"]
@@ -459,7 +500,6 @@ def run_training(
     with target_config_path.open("w", encoding="utf-8") as f:
         json.dump(policy, f, indent=2)
 
-    # Test-set policy comparison table
     test_approve_all = evaluate_policy(
         np.full(len(y_test), "Approve", dtype=object), y_test, amt_test, policy
     )
@@ -486,23 +526,28 @@ def run_training(
     test_policy = test_aware_constrained if use_aware else test_global
     test_cal = evaluate_calibration(test_probs, y_test)
 
-    # Feature importances & single-row SHAP latency benchmark
     gains = frozen_booster.feature_importance(importance_type="gain")
     top_importances = sorted(
-        [{"feature": f, "gain": round(float(g), 2)} for f, g in zip(APP_FEATURES, gains)],
+        [{"feature": f, "gain": round(float(g), 2)} for f, g in zip(champion_features, gains)],
         key=lambda item: item["gain"],
         reverse=True,
     )[:15]
 
     explainer = shap.TreeExplainer(frozen_booster)
-    sample_n = min(60, len(X_test_v3))
+    sample_n = min(60, len(X_test_ch))
     latencies: list[float] = []
-    for idx in range(sample_n):
-        row_df = X_test_v3.iloc[[idx]]
-        ts_start = time.perf_counter()
-        _ = frozen_booster.predict(row_df)
-        _ = explainer.shap_values(row_df)
-        latencies.append((time.perf_counter() - ts_start) * 1000.0)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*LightGBM binary classifier with TreeExplainer shap values output has changed.*",
+            category=UserWarning,
+        )
+        for idx in range(sample_n):
+            row_df = X_test_ch.iloc[[idx]]
+            ts_start = time.perf_counter()
+            _ = frozen_booster.predict(row_df)
+            _ = explainer.shap_values(row_df)
+            latencies.append((time.perf_counter() - ts_start) * 1000.0)
     latency_stats = {
         "p50_ms": round(float(np.percentile(latencies, 50)), 2) if latencies else 0.0,
         "p95_ms": round(float(np.percentile(latencies, 95)), 2) if latencies else 0.0,
@@ -517,13 +562,13 @@ def run_training(
     )
 
     artifacts = {
-        "model_version": "3.0.0-frozen",
+        "model_version": "4.0.0-frozen",
         "model_file": "app_lgb.txt",
         "selected_config": best_name,
         "cv_pr_auc": round(best_cv, 5),
         "best_iteration": best_iters,
-        "features": APP_FEATURES,
-        "cat_cols": v3_cats,
+        "features": champion_features,
+        "cat_cols": champion_cats,
         "cat_levels": cat_levels,
         "calibrator": calibrator,
         "calibration_comparison": cal_comparison,
@@ -548,7 +593,7 @@ def run_training(
         json.dump(artifacts, f, indent=2)
 
     print(
-        f"\nChampion saved ({best_name}, {best_iters} trees, {len(APP_FEATURES)} features) | "
+        f"\nChampion saved ({best_name}, {best_iters} trees, {len(champion_features)} features) | "
         f"Calibrator={calibrator['method']} | Policy={policy['active_policy']} (V=${v_friction:.2f}) | "
         f"Test PR-AUC={artifacts['test_metrics']['pr_auc']:.5f} | "
         f"Flagged={test_policy['flagged_rate_pct']:.2f}% | Net Savings=${test_policy['net_savings']:,.2f}"

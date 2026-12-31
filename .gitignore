@@ -223,23 +223,14 @@ __marimo__/
 .streamlit/secrets.toml
 
 
-.venv/
-data/
-__pycache__/
-.ipynb_checkpoints/
-*.db
-
-*.db-shm
-*.db-wal
-.pytest_cache/
-
+# Local project artifacts
 .venv/
 venv/
 data/
-notebooks/
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
 *.db
 *.db-shm
 *.db-wal

@@ -30,6 +30,38 @@ FEATURES: list[str] = ARTIFACTS.get("features", APP_FEATURES)
 CAT_LEVELS: dict[str, list[str]] = ARTIFACTS.get("cat_levels", {})
 CALIBRATOR: dict[str, Any] | None = ARTIFACTS.get("calibrator")
 
+_POLICY_CACHE: dict[str, Any] = {"mtime_ns": None, "policy": None}
+
+
+def get_cached_policy() -> dict[str, Any]:
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime_ns
+    except FileNotFoundError:
+        return load_cost_policy(None)
+    if _POLICY_CACHE["mtime_ns"] != mtime or _POLICY_CACHE["policy"] is None:
+        _POLICY_CACHE["policy"] = load_cost_policy(CONFIG_PATH)
+        _POLICY_CACHE["mtime_ns"] = mtime
+    return _POLICY_CACHE["policy"]
+
+
+def get_model_info() -> dict[str, Any]:
+    tm = ARTIFACTS.get("test_metrics", {})
+    policy = get_cached_policy()
+    return {
+        "model_version": ARTIFACTS.get("model_version", "2.0.0"),
+        "selected_config": ARTIFACTS.get("selected_config"),
+        "calibrator_method": (CALIBRATOR or {}).get("method", "none"),
+        "feature_count": len(FEATURES),
+        "active_policy": policy.get("active_policy"),
+        "roc_auc": tm.get("roc_auc"),
+        "pr_auc": tm.get("pr_auc"),
+        "fraud_recall_pct": tm.get("fraud_recall_pct"),
+        "dollar_recall_pct": tm.get("dollar_recall_pct"),
+        "net_savings": tm.get("net_savings"),
+        "brier": tm.get("brier"),
+        "ece": tm.get("ece"),
+    }
+
 
 def _extract_shap_row(shap_values: Any) -> np.ndarray:
     if isinstance(shap_values, list):
@@ -48,7 +80,7 @@ def predict_transaction(tx: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
     raw_prob = float(np.clip(BOOSTER.predict(X)[0], 0.0, 1.0))
     cal_prob = float(np.clip(apply_calibrator(np.array([raw_prob]), CALIBRATOR)[0], 0.0, 1.0))
 
-    policy = load_cost_policy(CONFIG_PATH)
+    policy = get_cached_policy()
     amount = float(tx.get("TransactionAmt", 0.0))
     routing = decide_transaction(cal_prob, amount, policy)
 

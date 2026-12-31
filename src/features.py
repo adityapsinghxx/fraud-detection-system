@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -67,7 +68,7 @@ def _is_missing(val: Any) -> bool:
         return False
 
 
-def normalize_id_value(val: Any) -> Optional[str]:
+def normalize_id_value(val: Any) -> str | None:
     if _is_missing(val):
         return None
     if isinstance(val, (int, np.integer)):
@@ -85,7 +86,7 @@ def normalize_id_value(val: Any) -> Optional[str]:
         return text
 
 
-def make_card_group(card1: Any, card2: Any, addr1: Any) -> Optional[str]:
+def make_card_group(card1: Any, card2: Any, addr1: Any) -> str | None:
     c1 = normalize_id_value(card1)
     c2 = normalize_id_value(card2)
     a1 = normalize_id_value(addr1)
@@ -94,7 +95,7 @@ def make_card_group(card1: Any, card2: Any, addr1: Any) -> Optional[str]:
     return f"{c1}_{c2}_{a1}"
 
 
-def make_device_signature(device_type: Any, device_info: Any) -> Optional[str]:
+def make_device_signature(device_type: Any, device_info: Any) -> str | None:
     dt = "" if _is_missing(device_type) else str(device_type).strip().lower()
     di = "" if _is_missing(device_info) else str(device_info).strip().lower()
     dt = "" if dt == "nan" else dt
@@ -122,7 +123,7 @@ def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     di_vals = out["DeviceInfo"].tolist() if "DeviceInfo" in out.columns else [None] * len(out)
 
     n = len(out)
-    card_groups: list[Optional[str]] = [None] * n
+    card_groups: list[str | None] = [None] * n
     is_round_amt = np.empty(n, dtype=np.int8)
     card_tx_count = np.zeros(n, dtype=np.int32)
     tx_count_1h = np.zeros(n, dtype=np.int32)
@@ -220,18 +221,24 @@ def compute_single_tx_features(
 
     count = 0
     amt_sum = 0.0
-    last_dt: Optional[float] = None
+    last_dt: float | None = None
     count_1h = 0
     count_24h = 0
     sum_24h = 0.0
     seen_devices: set[str] = set()
 
     for prev in past_txs:
-        prev_grp = prev.get("card_group")
-        if prev_grp is None and ("card1" in prev or "card2" in prev or "addr1" in prev):
-            prev_grp = make_card_group(prev.get("card1"), prev.get("card2"), prev.get("addr1"))
-        if prev_grp is not None and prev_grp != grp:
-            continue
+        has_group_keys = (
+            "card_group" in prev or "card1" in prev or "card2" in prev or "addr1" in prev
+        )
+        if has_group_keys:
+            prev_grp = prev.get("card_group")
+            if prev_grp is None:
+                prev_grp = make_card_group(
+                    prev.get("card1"), prev.get("card2"), prev.get("addr1")
+                )
+            if prev_grp != grp:
+                continue
 
         prev_dt = float(prev["TransactionDT"])
         if prev_dt > dt:
@@ -249,7 +256,11 @@ def compute_single_tx_features(
             count_24h += 1
             sum_24h += prev_amt
 
-        prev_dev = make_device_signature(prev.get("DeviceType"), prev.get("DeviceInfo"))
+        prev_dev = (
+            prev.get("_device_sig")
+            if "_device_sig" in prev
+            else make_device_signature(prev.get("DeviceType"), prev.get("DeviceInfo"))
+        )
         if prev_dev is not None:
             seen_devices.add(prev_dev)
 
@@ -292,6 +303,8 @@ def apply_feature_schema(
         series = df[col] if col in df.columns else pd.Series(np.nan, index=df.index)
         if col in cat_levels:
             norm = _normalize_cat_series(series, col)
+            allowed = set(cat_levels[col])
+            norm = norm.where(norm.isin(allowed), None)
             out[col] = pd.Categorical(norm, categories=cat_levels[col])
         else:
             out[col] = pd.to_numeric(series, errors="coerce")

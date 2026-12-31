@@ -241,7 +241,10 @@ def run_training() -> None:
     aware_eval = evaluate_policy(
         predict_decisions_amount_aware(eval_probs, amt_eval, policy), y_val_eval, amt_eval, policy
     )
-    use_aware = aware_eval["total_realized_cost"] < global_eval["total_realized_cost"]
+    use_aware = (
+        aware_eval["total_realized_cost"] < global_eval["total_realized_cost"]
+        and aware_eval["flagged_rate_pct"] <= 12.0
+    )
     policy["active_policy"] = "amount_aware" if use_aware else "global_thresholds"
 
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)

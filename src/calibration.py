@@ -20,7 +20,7 @@ def _to_logits(probs: np.ndarray) -> np.ndarray:
 
 def fit_platt_calibrator(raw_probs: np.ndarray, y_true: np.ndarray) -> dict[str, Any]:
     logits = _to_logits(raw_probs).reshape(-1, 1)  # Log-odds input
-    clf = LogisticRegression(C=1.0, solver="lbfgs", max_iter=500)
+    clf = LogisticRegression(solver="lbfgs", max_iter=500)
     clf.fit(logits, np.asarray(y_true, dtype=np.int64))
     return {
         "method": "platt",
